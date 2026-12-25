@@ -5,29 +5,27 @@ point-in-time equity data, factors and models, filters, portfolio construction, 
 trading. A proof of concept: free sources and the simplest working choice at each step, every limit stated.
 The plan is [docs/PLAN.md](docs/PLAN.md); where work stopped is [docs/PROGRESS.md](docs/PROGRESS.md).
 
-A standalone package that plugs into SOPHIE: installed into SOPHIE's own environment, found through the
-`sophie_code.plugins` entry point. It imports SOPHIE's modules (and needs her `quant` extra) but does not
-declare sophie-code as a dependency, because sophie-code is not on PyPI.
+A standalone package that plugs into SOPHIE, the way sophie-paper-research does: SOPHIE installs it as her
+`factor` extra from this repo (a git source in her lock file), and finds it through the `sophie_code.plugins`
+and `sophie_code.quant_engines` entry points. It imports SOPHIE's modules but does not declare sophie-code as a
+dependency (that would be a cycle); SOPHIE is in this repo's dev group.
 
 ## Install into SOPHIE
 
-```
-uv pip install -e F:\workspace\sophie-factor-research --python F:\workspace\sophie-code\.venv
-```
-
-SOPHIE's launcher (`uv run --all-extras ...`) keeps it installed; a full `uv sync` in sophie-code removes
-packages outside its lock file, so run the line above again after one. Check: SOPHIE's `/plugins` (or the
-startup banner) lists `factor-research`, and `equity_panel_status` is among her tools.
+Nothing to do: `uv sync --all-extras` in sophie-code (and SOPHIE's launcher) installs it. After pushing a
+change here, `uv lock --upgrade-package sophie-factor-research` in sophie-code picks it up. To try uncommitted
+changes in SOPHIE first: `uv pip install -e F:\workspace\sophie-factor-research --python
+F:\workspace\sophie-code\.venv` (the next full `uv sync` puts the locked version back).
 
 Settings live in SOPHIE's `.env` (`SOPHIE_HOME/.env`): `SOPHIE_QUANT_DATA` (where the panel goes) and
 `SEC_USER_AGENT` (a contact SEC EDGAR requires, `'<name> <email>'`; you set it, SOPHIE never guesses one).
 
 ## Development
 
-Tests run offline in SOPHIE's environment (they import `sophie_code`):
+Tests run offline in this repo's own environment, with SOPHIE from GitHub in the dev group:
 
 ```
-F:\workspace\sophie-code\.venv\Scripts\python -m pytest -q tests
+uv run pytest
 ```
 
 Changes follow sophie-code's rules (its `docs/DESIGN.md` §0): every tool reply says what comes next, SOPHIE's

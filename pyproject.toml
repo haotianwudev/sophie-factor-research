@@ -1,13 +1,18 @@
 [project]
 name = "sophie-factor-research"
-version = "0.2.0"
+version = "0.2.1"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-# Runs inside SOPHIE (sophie-code with its quant extra: pandas, pyarrow, duckdb, qlib's environment); installed
-# as sophie-code's `factor` extra, so it does not depend on sophie-code itself (no cycle).
+# What this package imports itself. It runs with SOPHIE (sophie-code with its quant extra: pandas, pyarrow,
+# duckdb, the quant engines, qlib's environment). SOPHIE installs it as its `factor` extra, so sophie-code is NOT
+# a dependency here (that would be a cycle); it is in the dev group below.
 dependencies = ["yfinance>=0.2.50", "beautifulsoup4>=4.12", "requests>=2.31"]
+
+[project.urls]
+Repository = "https://github.com/haotianwudev/sophie-factor-research"
+SOPHIE = "https://github.com/haotianwudev/sophie-code"
 
 [project.entry-points."sophie_code.plugins"]
 factor = "sophie_factor_research.plugin:load"
@@ -15,9 +20,19 @@ factor = "sophie_factor_research.plugin:load"
 [project.entry-points."sophie_code.quant_engines"]
 qlib_ls = "sophie_factor_research.ls.engine:QlibLsEngine"
 
+[dependency-groups]
+# Develop and test on its own: SOPHIE from GitHub, with the quant extra (datasets, engines, runner).
+dev = ["sophie-code[quant]", "pytest>=8"]
+
+[tool.uv.sources]
+sophie-code = { git = "https://github.com/haotianwudev/sophie-code" }
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["sophie_factor_research"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

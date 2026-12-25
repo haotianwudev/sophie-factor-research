@@ -1,5 +1,12 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.2.1: installed by SOPHIE as her `factor` extra
+
+- SOPHIE installs this repo from GitHub as a git source in her lock file (like sophie-paper-research), so a full
+  `uv sync` no longer removes it. This repo has its own dev environment (SOPHIE from GitHub, `uv run pytest`).
+- Verified: `uv run pytest` here (13 passed); in sophie-code, `uv sync --all-extras` installs it and SOPHIE lists
+  the `factor` plugin and the `qlib_ls` engine.
+
 ## 2026-12-24 — 0.2.0: the qlib_ls engine and factor reports (plan step 3)
 
 **What changed**
