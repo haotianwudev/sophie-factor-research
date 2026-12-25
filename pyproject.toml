@@ -1,6 +1,6 @@
 [project]
 name = "sophie-factor-research"
-version = "0.10.0"
+version = "0.10.1"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"

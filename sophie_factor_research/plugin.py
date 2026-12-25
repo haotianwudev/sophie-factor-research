@@ -139,6 +139,7 @@ def make_tools(home, settings=None) -> list:
         project = getattr(settings, "project", None)
         store = RunStore(home)
         run = lambda spec: runner.run_spec(home, spec, project=project)  # noqa: E731
+        check = lambda spec: runner.check_spec(home, spec) if hasattr(runner, "check_spec") else []  # noqa: E731 - every variant before saving or running
         try:
             if action == "list":
                 rows = fs.FactorStrategy.list(base_dir)
@@ -154,7 +155,7 @@ def make_tools(home, settings=None) -> list:
                 if any("vs" in k for k in kill or []):
                     return 'Error: factor kill criteria compare with a value ({"metric": ..., "op": ..., "value": ...})'
                 st = fs.FactorStrategy.create(base_dir, name, hypothesis, spec, variants or {}, kill or [], holdout_start,
-                                              grid)
+                                              grid, check=check)
                 fs.write_record(st, home, store)
                 return (f"Strategy {st.data['name']} set up in {st.folder} ({len(st.data['variants'])} variant(s), holdout "
                         f"from {holdout_start}).\nNext: factor_strategy(action='in_sample', name='{st.data['name']}').")
@@ -162,7 +163,7 @@ def make_tools(home, settings=None) -> list:
             if st.data.get("kind") != "factor":
                 return f"Error: {name} is not a factor strategy (kind {st.data.get('kind') or 'options'})"
             if action == "in_sample":
-                ids = st.run_in_sample(run)
+                ids = st.run_in_sample(run, check=check)
                 factors = sorted({f for v in st.data["variants"] for f in
                                   (st.spec(v).get("params", {}).get("factors") or [])})
                 if factors:

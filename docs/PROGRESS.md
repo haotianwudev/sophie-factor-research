@@ -1,5 +1,11 @@
 # Progress (newest first)
 
+## 2026-12-25 — 0.10.1: factor_strategy checks every variant first (SOPHIE 0.28.17)
+
+- `factor_strategy` create and in_sample pass `check` (SOPHIE's `runner.check_spec`): a bad variant stops before
+  the strategy is written or any variant runs (the same fix as option_study's; the kit is shared).
+- Verified: 38 tests against SOPHIE 0.28.17.
+
 ## 2026-12-25 — 0.10.0: external factors (Fama-French, AQR, JKP) as a dataset; attribution; factor-set risk models
 
 **What changed**
