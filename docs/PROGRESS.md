@@ -1,5 +1,14 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.4.0: on SOPHIE's plugin kit (sophie-code 0.28.0, PLUGIN_API 1)
+
+- `plugin.py`: `require_api(1, ...)`, `needs("duckdb")` instead of an import guard; the plugin's name is `factor`
+  (its entry point's name). The manifest and STRATEGY.md go through `core.files.atomic_write`. The Factors tab uses
+  the shared header (`shared_header=True`) and the core's `mdRender`; its own nav and Markdown renderer are gone.
+  The dev group pins `sophie-code[quant]>=0.28.0`.
+- Verified: 16 tests in this repo's environment and in SOPHIE's; the tab in headless Chrome (record, Model
+  layer); SOPHIE (`-n`) lists the rejected `rev-lowvol` strategy and points to its record and the Factors tab.
+
 ## 2026-12-24 — 0.3.0: the strategy record and the Factors tab (plan step 4)
 
 **What changed**

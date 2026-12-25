@@ -182,6 +182,6 @@ def write_record(st: FactorStrategy, home, store) -> Path:
         if f.is_file():
             rep = {**json.loads(f.read_text()), "id": rid}
     text = render(st, store, panel_manifest(home), rep)
-    out = st.folder / "STRATEGY.md"
-    _core._write(out, text)
-    return out
+    from sophie_code.core.files import atomic_write
+
+    return atomic_write(st.folder / "STRATEGY.md", text)

@@ -133,20 +133,7 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
     return 404, {"error": "unknown factors route"}
 
 
-BODY = r"""<body>
-<header>
-  <div class="brand"><span class="mark">S</span> SOPHIE Viewer</div>
-  <nav class="tabs">
-    <a id="wikiTab" href="/">Wiki</a>
-    <a href="/sqlite">Data</a>
-    <a id="runsTab" href="/runs">Runs</a>
-    <a href="/projects">Projects</a>
-    <a class="active" href="/factors">Factors</a>
-  </nav>
-  <span class="pill">read-only</span>
-  <button class="btn sm theme-btn" id="themeBtn" title="Toggle light/dark theme (t)"><span class="ico">◐</span> <span id="themeLabel">Light</span></button>
-</header>
-<div class="layout">
+BODY = r"""<div class="layout">
   <aside>
     <div class="label">Factor strategies</div>
     <div id="list" class="muted">Loading…</div>
@@ -170,33 +157,10 @@ BODY = r"""<body>
   svg text { fill: var(--muted); font-size: 11px; }
 </style>
 <script>
-if (!__HAS_WIKI__) document.getElementById("wikiTab").style.display = "none";
-if (!__HAS_RUNS__) document.getElementById("runsTab").style.display = "none";
 __COMMON_JS__
 let DATA = null, ONE = null, RUN = null;
 const pct = (v, d = 1) => v == null ? "-" : (v * 100).toFixed(d) + "%";
 const num = (v, d = 3) => v == null ? "-" : Number(v).toFixed(d);
-function md(text) {  // the record's Markdown (same subset as the Options tab): headings, bullets, tables, bold, code
-  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([0-9a-f]{12})`/g, `<a class="link" href="/runs?id=$1"><code>$1</code></a>`).replace(/`([^`]+)`/g, "<code>$1</code>");
-  const out = []; let table = null;
-  for (const line of text.split("\n")) {
-    if (/^\|/.test(line)) {
-      if (/^\|[\s:|-]+\|$/.test(line)) continue;
-      const cells = line.trim().replace(/^\||\|$/g, "").split("|");
-      if (!table) { table = []; out.push("<div class='table-wrap'><table><thead><tr>" + cells.map(c => `<th>${inline(c.trim())}</th>`).join("") + "</tr></thead><tbody>"); }
-      else out.push("<tr>" + cells.map(c => `<td>${inline(c.trim())}</td>`).join("") + "</tr>");
-      continue;
-    }
-    if (table) { out.push("</tbody></table></div>"); table = null; }
-    if (/^# /.test(line)) out.push(`<h2>${inline(line.slice(2))}</h2>`);
-    else if (/^## /.test(line)) out.push(`<h3 style="margin-top:16px">${inline(line.slice(3))}</h3>`);
-    else if (/^- /.test(line)) out.push(`<div style="margin-left:12px">• ${inline(line.slice(2))}</div>`);
-    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
-  }
-  if (table) out.push("</tbody></table></div>");
-  return out.join("");
-}
 function lines(series, opts = {}) {  // series: [{name, color, points: [[date, value]]}]
   const W = 900, H = opts.h || 240, P = 38;
   const all = series.flatMap(s => s.points.filter(p => p[1] != null));
@@ -330,7 +294,7 @@ function draw(active) {
     `<div class="muted" style="margin-top:4px">${esc(st.hypothesis)}</div>` +
     `<div class="muted" style="margin-top:4px">data ${esc(st.base.data)} ${esc(st.base.start)} to ${esc(st.base.end)} · holdout from ${esc(st.holdout_start)}${fr ? ` · charts from run <a class="link" href="/runs?id=${esc(fr.id)}"><code>${esc(fr.id)}</code></a> (${esc(fr.label)})` : ""}</div>` +
     `<div class="strip" style="margin-top:12px">${strip}</div></div>` +
-    (active === "record" ? `<div class="card" style="font-size:13.5px;line-height:1.6">${ONE.record ? md(ONE.record) : '<span class="muted">No record yet.</span>'}</div>` : layerPanel(active));
+    (active === "record" ? `<div class="card" style="font-size:13.5px;line-height:1.6">${ONE.record ? mdRender(ONE.record) : '<span class="muted">No record yet.</span>'}</div>` : layerPanel(active));
   document.querySelectorAll(".layer").forEach(b => b.onclick = () => draw(b.dataset.k));
   document.getElementById("recBtn").onclick = () => draw("record");
 }
@@ -357,12 +321,11 @@ async function init() {
 }
 init();
 </script>
-</body>
-</html>
 """
 
 
 def tab():
     from sophie_code.extensions.viewer import ViewerTab
 
-    return ViewerTab(name="Factors", path="/factors", body=lambda: BODY, api_prefix="/api/factors", api=api)
+    return ViewerTab(name="Factors", path="/factors", body=lambda: BODY, api_prefix="/api/factors", api=api,
+                     shared_header=True)

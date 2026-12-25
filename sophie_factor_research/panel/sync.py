@@ -152,10 +152,9 @@ def sync_equity_panel(*, limit: int | None = None, start: str = START, fundament
                                 f"fundamentals for {c['symbols_with_fundamentals']} symbols"
                                 + (f"; TRIAL of {limit} members" if limit else "")
                                 + (f"; {len(errors)} errors" if errors else "")})
-    sync_dir.mkdir(parents=True, exist_ok=True)
-    tmp = sync_dir / "manifest.json.tmp"
-    tmp.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
-    tmp.replace(sync_dir / MANIFEST_NAME)
+    from sophie_code.core.files import atomic_write
+
+    atomic_write(sync_dir / MANIFEST_NAME, json.dumps(manifest, indent=2, default=str))
     return manifest
 
 

@@ -1,12 +1,12 @@
 [project]
 name = "sophie-factor-research"
-version = "0.3.0"
+version = "0.4.0"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 # What this package imports itself. It runs with SOPHIE (sophie-code with its quant extra: pandas, pyarrow,
-# duckdb, the quant engines, qlib's environment). SOPHIE installs it as its `factor` extra, so sophie-code is NOT
+# duckdb, the quant engines, qlib's environment), plugin kit 1 (sophie-code 0.28.0+). SOPHIE installs it as its `factor` extra, so sophie-code is NOT
 # a dependency here (that would be a cycle); it is in the dev group below.
 dependencies = ["yfinance>=0.2.50", "beautifulsoup4>=4.12", "requests>=2.31"]
 
@@ -25,7 +25,7 @@ factors = "sophie_factor_research.viewer:tab"
 
 [dependency-groups]
 # Develop and test on its own: SOPHIE from GitHub, with the quant extra (datasets, engines, runner).
-dev = ["sophie-code[quant]", "pytest>=8"]
+dev = ["sophie-code[quant]>=0.28.0", "pytest>=8"]
 
 [tool.uv.sources]
 sophie-code = { git = "https://github.com/haotianwudev/sophie-code" }

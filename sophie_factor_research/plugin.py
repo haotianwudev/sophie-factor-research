@@ -1,5 +1,5 @@
-"""SOPHIE plugin entry point (`sophie_code.plugins` group): the factor research tools. Off when SOPHIE's quant
-extra is missing (the panel registers datasets through sophie_code.quant)."""
+"""SOPHIE plugin entry point (`sophie_code.plugins` group, name `factor`): the factor research tools. Needs SOPHIE's
+plugin kit 1 (v0.28.0); off when the quant extra is missing (the panel registers datasets through sophie_code.quant)."""
 
 from __future__ import annotations
 
@@ -175,13 +175,11 @@ def _last_day(qlib_root: str) -> str:
 
 
 def load(ctx):
+    from sophie_code.extensions.plugins import Plugin, needs, require_api
     from sophie_code.quant.home import QuantHome
 
-    try:
-        import duckdb  # noqa: F401 - the quant extra; the registry reads Parquet through it
-    except ImportError:
+    require_api(1, "sophie-factor-research")
+    if not needs("duckdb"):  # the quant extra: the registry reads Parquet through it
         return None
-    from sophie_code.extensions.plugins import Plugin
-
     home = QuantHome.from_settings(ctx.settings)
-    return Plugin(name="factor-research", tools=make_tools(home, ctx.settings), ask_before=list(ASK_BEFORE), prompt=PROMPT)
+    return Plugin(name="factor", tools=make_tools(home, ctx.settings), ask_before=list(ASK_BEFORE), prompt=PROMPT)
