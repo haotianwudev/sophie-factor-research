@@ -29,6 +29,12 @@ them on every push, Ubuntu and Windows):
 uv run pytest
 ```
 
+Live checks (SOPHIE using this working tree, safe from other sessions' syncs in sophie-code):
+
+```
+uv run --project F:\workspace\sophie-factor-research python -m sophie_code -n "<task>" --project "us factor ls" -q
+```
+
 Changes follow sophie-code's rules (its `docs/DESIGN.md` §0): every tool reply says what comes next, SOPHIE's
 wiki page about this plugin is kept current, tests never touch the network, commit only on a green suite.
 
@@ -62,6 +68,13 @@ its numbers and its charts: cleaning counts; the factor table and IC bars; IC by
 quintile bars and turnover; equity with the long and short baskets and SPY, the holdout shaded, the kill criteria.
 "Record" shows `STRATEGY.md`.
 
+## The research protocol skill
+
+`skills/factor-ls-protocol/SKILL.md` is the fixed order of a factor study (panel status, factor report on in-sample years,
+create with a hypothesis and kill criteria, in-sample, optional walk-forward, one holdout, report, explain) and what
+to report each time (legs, beta, exposures, the selection's Deflated Sharpe, the gate, every warning). Copy it into a
+SOPHIE project's `skills/` folder (the `us-factor-ls` project has it); the plugin's prompt tells SOPHIE to follow it.
+
 ## Layers 2-5: the `qlib_ls` engine and factor reports (`sophie_factor_research.ls`)
 
 SOPHIE's tools: `factor_report(factors=[...])` for single-factor research, then `backtest` with
@@ -89,7 +102,15 @@ deliberate look-ahead factor (next month's return): its rank IC is 0.97 and its 
 windows line up; a real factor's IC is measured on the window the portfolio earns.
 
 **Portfolio and costs:** long the top `quantile` (20%), short the bottom, equal weight, 1x equity each side
-(dollar-neutral, gross 2x); costs 5 bp per side of every dollar traded, borrow 50 bp a year on the short leg.
+(dollar-neutral, gross 2x), or the cvxpy optimizer (risk aversion 200 by default: about 150 names, the beta limit rarely
+binding); costs 5 bp per side of every dollar traded, borrow 50 bp a year on the short leg.
+
+**What the book bets on:** every backtest reports its exposures to six style factors (size, momentum, volatility,
+reversal, earnings yield, book-to-market, when the folder has their fields): the long basket's mean rank minus the
+short basket's, -1..1. A warning names the largest one when it is not among the strategy's own factors.
+
+**How much the choice is worth:** at the holdout, the chosen variant's in-sample Deflated Sharpe, over the number of
+variants (and walk-forward settings) tried; under 0.95 the in-sample pick is within the luck of choosing the best.
 
 **First result (2006-2026, survivors-only S&P 500):** the price factors (12-1 momentum, 1-month reversal, 60-day
 low volatility, max daily return, Amihud illiquidity, dollar volume) all have rank IC within 0.01 of zero; no

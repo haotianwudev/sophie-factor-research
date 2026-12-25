@@ -205,6 +205,17 @@ def register_with_sophie(home, panel: Path, sync_dir: Path) -> list[str]:
     return list(DATASETS.values())
 
 
+def rebuild_qlib(home) -> str:
+    """Rebuild the qlib folder (QLIB_NAME) from the panel's three datasets, so the engines read the new data; returns
+    the build's summary. The panel must be registered (register_with_sophie) first."""
+    from sophie_code.quant import setup
+    from sophie_code.quant.tools import format_qlib_build
+
+    ds, meta = setup.build_qlib_data(home, DATASETS["bars"], name=QLIB_NAME, overwrite=True,
+                                     fundamentals=DATASETS["fundamentals"], membership=DATASETS["membership"])
+    return format_qlib_build(ds, meta)
+
+
 def last_status(sync_dir: Path) -> dict | None:
     try:
         return json.loads((Path(sync_dir) / MANIFEST_NAME).read_text(encoding="utf-8"))

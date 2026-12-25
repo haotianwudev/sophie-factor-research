@@ -20,9 +20,13 @@ M = {"ic_mean": 0.01, "ic_t": 0.9, "q5_minus_q1": 0.002, "long_leg_ann": 0.11, "
 class FakeStore:
     def __init__(self):
         self.runs = {}
+        self.curves = {}
 
     def get(self, rid):
         return self.runs.get(rid)
+
+    def equity(self, rid):
+        return self.curves.get(rid)
 
 
 def _env(tmp_path, monkeypatch):
@@ -44,6 +48,11 @@ def _env(tmp_path, monkeypatch):
         rec = {"run_id": rid, "name": spec["name"], "spec": spec, "metrics": {**M, "out_of_sample": oos},
                "warnings": ["survivors only: test"]}
         store.runs[rid] = rec
+        import numpy as np
+        import pandas as pd
+        days = pd.bdate_range(spec["start"], spec["end"])[:500]
+        r = np.random.default_rng(len(calls)).normal(0.0003 * len(calls), 0.01, len(days))
+        store.curves[rid] = pd.Series(1e6 * np.cumprod(1 + r), index=days)
         return rec
 
     def fake_report(h, ds, params, start, end, force=False):
@@ -83,10 +92,14 @@ def test_strategy_tool_runs_the_stages_and_writes_the_record(tmp_path, monkeypat
     assert "| rev_lowvol |" in rec and "Legs are each basket's own annual return" in rec
     out = tool.invoke({"action": "holdout", "name": "rev-test", "variant": "rev"})
     assert out.startswith("Holdout ACCEPTED") and calls[-1][0]["oos_start"] == "2020-01-01"
+    assert "best of 2 trial(s), Deflated Sharpe" in out
+    sel = json.loads((home_dir / "projects" / "p1" / "strategies" / "rev-test" / "strategy.json").read_text())["selection"]
+    assert sel["n_trials"] == 2 and 0 <= sel["dsr_in_sample"] <= 1 and set(sel["annual_sharpe_in_sample"]) == {"rev", "rev_lowvol"}
     assert tool.invoke({"action": "holdout", "name": "rev-test", "variant": "rev_lowvol"}).startswith("Error:")
     rec = tool.invoke({"action": "report", "name": "rev-test"})
     for part in ("## Summary", "**Accepted** on the holdout", "## Hypothesis", "## Kill criteria", "## Data", "## Factors",
                  "## Model", "## Filter", "## Portfolio", "## Costs and execution", "## Holdout", "| sharpe > 0.5 |",
+                 "Selection: `rev` was the best of 2 trial(s)",
                  "## Warnings and caveats", "survivors only: test", "## Paper trading", "## Changelog"):
         assert part in rec, part
     assert "rev-test [accepted]" in tool.invoke({"action": "list"})
@@ -172,3 +185,16 @@ def test_explain_flow_source_save_record_and_tab(tmp_path, monkeypatch):
     code, one = viewer.api("/api/factors/one", {"id": ["p1/ex-test"]}, home_dir, None)
     assert code == 200 and one["explained"]["critique"]["text"].startswith("Survivorship")
     assert one["explained"]["audio"]["project_path"] == "nb/audio/overview.mp3" and one["project"] == "p1"
+
+
+def test_tab_script_has_no_code_hidden_after_a_line_comment():
+    """A // comment pasted into the middle of a line silently disables the code after it (it broke the whole tab
+    once: `const ic` vanished). Every line of the page script that holds a // comment ends with that comment."""
+    import re
+
+    script = viewer.BODY.split("<script>", 1)[1]
+    for line in script.splitlines():
+        m = re.search(r"(?<![:\\\\\"'`])//", line)
+        if m:
+            after = line[m.start():]
+            assert not re.search(r"\b(const|let|var)\s+\w+\s*=|\breturn\s*[\[(\"`]", after), line

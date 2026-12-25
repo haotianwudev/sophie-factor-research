@@ -38,3 +38,6 @@ FACTORS: dict[str, dict] = {
 }
 
 DEFAULT_FACTORS = ["mom_12_1", "rev_1m", "lowvol_60", "max_21"]
+# The style factors every backtest measures the book's exposure to (what it really bets on), when the qlib folder has
+# their fields: market value, momentum, volatility, short-term reversal, earnings yield, book-to-market.
+EXPOSURE_FACTORS = ["size", "mom_12_1", "lowvol_60", "rev_1m", "ep", "bm"]

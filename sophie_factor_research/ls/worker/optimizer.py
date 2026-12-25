@@ -15,7 +15,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-DEFAULTS = {"risk_aversion": 10.0, "turnover_penalty": 0.2, "gross": 2.0, "max_weight": 0.02, "max_beta": 0.05,
+# risk_aversion 200 (was 10): chosen 2026-12-25 from a sweep (ep + size, sector-demeaned, 2011-2026; risk_aversion 10 /
+# 50 / 200 x max_weight 2% / 4%) on diversification, not Sharpe (the sweep spans holdout years): at 200 the book holds
+# ~150 names instead of ~108, volatility falls from 7.6% to 5.0% and the beta limit binds 6% of months instead of 44%.
+# Gross and the per-name limit bind every month at any setting: a linear alpha always wants full exposure.
+DEFAULTS = {"risk_aversion": 200.0, "turnover_penalty": 0.2, "gross": 2.0, "max_weight": 0.02, "max_beta": 0.05,
             "max_sector": 0.05, "lookback": 252, "shrink": 0.5}
 
 

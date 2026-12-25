@@ -31,7 +31,7 @@ import pandas as pd  # noqa: E402
 
 import filters as flt  # noqa: E402
 import lsmath  # noqa: E402
-from factors import FACTORS  # noqa: E402
+from factors import EXPOSURE_FACTORS, FACTORS  # noqa: E402
 
 PER_YEAR = {"M": 12, "W": 52}
 
@@ -55,7 +55,7 @@ def load(job: dict) -> dict:
     from qlib.data import D
 
     qlib.init(provider_uri=job["provider_uri"], region=REG_US, kernels=int(job.get("kernels") or 1))
-    names = list(job["factors"])
+    names = list(dict.fromkeys(list(job["factors"]) + list(job.get("exposure_factors") or [])))
     active = flt.resolve(job.get("filters"))
     fields, labels = ["$close"], ["close"]
     fields += [FACTORS[n]["expr"] for n in names]
@@ -108,7 +108,8 @@ def signals(job: dict, data: dict, windows: list[tuple]) -> dict:
     forward window returns and the model's score."""
     dates = pd.DatetimeIndex([t for t, _, _ in windows])
     eligible, excluded = universe(job, data, dates)
-    ranked = {n: lsmath.clip_rank(data["factors"][n].loc[dates].where(eligible)) for n in data["factors"]}
+    ranked = {n: lsmath.clip_rank(data["factors"][n].loc[dates].where(eligible)) for n in job["factors"]}
+    style = {n: lsmath.clip_rank(data["factors"][n].loc[dates].where(eligible)) for n in job.get("exposure_factors") or []}
     if job.get("neutralize") == "sector" and data["sector"] is not None:
         sector = data["sector"].loc[dates]
         ranked = {n: lsmath.sector_demean(r, sector) for n, r in ranked.items()}
@@ -130,7 +131,7 @@ def signals(job: dict, data: dict, windows: list[tuple]) -> dict:
     else:
         score = lsmath.composite(ranked, signs)
     return {"dates": dates, "eligible": eligible, "excluded": excluded, "ranked": ranked, "signs": signs,
-            "fwd": fwd, "score": score.where(eligible), "model_extra": extra}
+            "fwd": fwd, "score": score.where(eligible), "model_extra": extra, "style": style}
 
 
 def run_backtest(job: dict, out: Path) -> None:
@@ -170,7 +171,15 @@ def run_backtest(job: dict, out: Path) -> None:
                 return None
             return lsmath.quantile_weights(score.loc[t], q, sector_t.loc[t] if job.get("sector_neutral") and sector_t is not None else None)
 
-    daily, periods = lsmath.simulate(close, windows, build, cost_bps=float(job.get("cost_bps", 5)),
+    held = {}  # the target weights of every rebalance, for the exposure report
+
+    def build_and_keep(t, d0, prev):
+        w = build(t, d0, prev)
+        if w is not None and len(w):
+            held[t] = w
+        return w
+
+    daily, periods = lsmath.simulate(close, windows, build_and_keep, cost_bps=float(job.get("cost_bps", 5)),
                                      borrow_bps=float(job.get("borrow_bps", 50)), capital=float(job.get("account", 1_000_000)))
     if daily.empty:
         raise SystemExit("no portfolio could be formed: too few eligible stocks with scores")
@@ -209,6 +218,12 @@ def run_backtest(job: dict, out: Path) -> None:
                           "binding_share": {b: float(np.mean([b in r.get("binding", []) for r in ok])) if ok else None
                                             for b in ("gross", "max_weight", "max_beta", "max_sector")}}
     m["gate"] = lsmath.gate(m, daily["ls_ret"], daily["bench"] if bench is not None else None, job.get("oos_start"))
+    ex = lsmath.exposures(held, sig["style"]) if sig["style"] else pd.DataFrame()
+    if len(ex):
+        ex.to_csv(out / "exposures.csv")
+        m["exposures"] = {f: float(ex[f].mean()) for f in ex.columns}
+        m["exposures_oos"] = ({f: float(ex.loc[ex.index >= pd.Timestamp(job["oos_start"]), f].mean()) for f in ex.columns}
+                              if job.get("oos_start") else None)
     warns, notes = [], [
         f"dollar-neutral long/short: {job.get('builder', 'quantile')} portfolio on a {job.get('model', 'composite')} score of "
         f"{', '.join(job['factors'])}" + (" (ranks demeaned within sector)" if job.get("neutralize") == "sector" else "")
@@ -228,6 +243,14 @@ def run_backtest(job: dict, out: Path) -> None:
         warns.append(f"beta to {job['benchmark']} is {m['beta']:.2f}: dollar-neutral is not market-neutral here")
     if m["ic_mean"] is not None and abs(m["ic_mean"]) < 0.02:
         warns.append(f"mean rank IC {m['ic_mean']:.3f}: the ranking is close to noise")
+    if m.get("exposures"):
+        top = max(m["exposures"], key=lambda f: abs(m["exposures"][f]) if m["exposures"][f] == m["exposures"][f] else -1)
+        v = m["exposures"][top]
+        notes.append("what the book bets on (long minus short mean rank, -1..1; + = higher values of the factor): "
+                     + ", ".join(f"{f} {x:+.2f}" for f, x in sorted(m["exposures"].items(), key=lambda kv: -abs(kv[1]))))
+        if abs(v) >= 0.25 and top not in job["factors"]:
+            warns.append(f"the book's largest exposure is {top} ({v:+.2f}), which is not one of its factors: the result "
+                         f"may be a {top} bet more than the strategy's own signal")
     if fallbacks:
         warns.append(f"the optimizer failed on {fallbacks} of {len(opt_reports)} rebalances (quantile weights used instead)")
     if m["quintile_mean_returns"]:

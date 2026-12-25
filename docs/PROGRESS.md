@@ -1,5 +1,35 @@
 # Progress (newest first)
 
+## 2026-12-25 — 0.7.0: exposures, the selection's Deflated Sharpe, optimizer defaults, the protocol skill, one-command refresh
+
+**What changed**
+- **What the book bets on:** every backtest measures its exposure to six style factors (`EXPOSURE_FACTORS`: size,
+  momentum, volatility, reversal, ep, bm, those the folder has fields for): the long basket's mean rank minus the
+  short basket's, -1..1, per rebalance (`exposures.csv`), whole run and out of sample. A warning names the largest
+  one when it is not among the strategy's own factors. Shown in the record's Portfolio section and the tab.
+- **The selection's Deflated Sharpe** (`strategy.selection`): at the holdout, the chosen variant's in-sample DSR over
+  the number of trials (variants + walk-forward settings) and their Sharpe dispersion, in the holdout reply, the
+  record and the Backtest panel. Under 0.95 the in-sample pick is within the luck of choosing.
+- **Optimizer defaults:** risk_aversion 200 (was 10), from a sweep judged on diversification and how often the beta
+  limit binds (not on Sharpe: the sweep spans holdout years): ~150 names, vol 5.0%, beta binding 6% of months.
+- **`skills/factor-ls-protocol/SKILL.md`**, the fixed order and what to report; copied into the `us-factor-ls`
+  project; the prompt tells SOPHIE to follow it.
+- **One-command refresh:** `python -m sophie_factor_research.panel` (and `equity_panel_sync`) also rebuild sp500_qlib.
+- **Live checks run from this repo's environment** (AGENTS.md rule 5): other sessions' syncs in sophie-code put the
+  locked plugin back over the editable one three times.
+- Fixed: a `//` comment pasted into the middle of a line in 0.6.0 hid `const ic` and broke the whole Factors tab; a
+  test now refuses code after a line comment in the page script (it flags the 0.6.0 line).
+- Engine version 5.
+
+**Verified**
+- 28 tests (27 here + the tab-script rule; lightgbm and cvxpy run in this repo's env; CI green).
+- **End to end through SOPHIE** (`ep-books`: ep alone, quantile vs optimizer, sector-demeaned): she followed the skill,
+  chose the optimizer from in-sample drawdown and turnover, read the exposures (ep +0.72, bm +0.26: no hidden bet), the
+  selection's DSR 0.29, the gate (3/4: IC t 1.81) and called the accepted holdout (OOS Sharpe 1.03, max DD -5.7%) "a
+  fragile pass, not a durable edge"; her numbers matched the record. The tab in headless Chrome, no script errors.
+- Memory: the run was first stopped by Claude Code when the machine ran low (the local model server holds 16.7 of
+  31.7 GB); the qlib worker itself peaks at ~0.5 GB (measured), so nothing in the plugin changed for it.
+
 ## 2026-12-24 — CI, and every test runs
 
 - The dev group adds lightgbm, scikit-learn and cvxpy, so the model and optimizer tests run here instead of

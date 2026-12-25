@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from sophie_factor_research.panel import paths
 from sophie_factor_research.panel.sources import SourceError
-from sophie_factor_research.panel.sync import format_status, last_status, register_with_sophie, sync_equity_panel
+from sophie_factor_research.panel.sync import format_status, last_status, rebuild_qlib, register_with_sophie, sync_equity_panel
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
-Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate. The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
+Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate. The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
 
 ASK_BEFORE = ["equity_panel_sync"]
@@ -33,12 +33,13 @@ def make_tools(home, settings=None) -> list:
         return format_status(m) + ("\nNext: equity_panel_sync to build it." if not m else "\n" + NEXT_QLIB)
 
     @tool
-    def equity_panel_sync(limit: int = 0, fundamentals: bool = True) -> str:
+    def equity_panel_sync(limit: int = 0, fundamentals: bool = True, rebuild: bool = True) -> str:
         """Rebuild the S&P 500 equity panel from free sources: membership history (fja05680/sp500), GICS sectors
         (Wikipedia), adjusted daily prices since 2005 (yfinance), point-in-time fundamentals (SEC EDGAR, by filing
         date; needs SEC_USER_AGENT in SOPHIE's .env, set by the user). Cleans, publishes atomically, registers the
         datasets sp500_bars / sp500_fund / sp500_membership. limit=N: a trial on the first N of today's members.
-        fundamentals=False: skip EDGAR. About 1 minute without fundamentals; the first EDGAR pass takes longer."""
+        fundamentals=False: skip EDGAR. rebuild=True (default) also rebuilds the qlib folder sp500_qlib, so the
+        engines read the new data at once. About 2 minutes; the first EDGAR pass of a week takes about 10."""
         try:
             m = sync_equity_panel(limit=limit or None, fundamentals=fundamentals, log=lambda *_: None,
                                   panel=panel, sync_dir=sync_dir)
@@ -46,6 +47,9 @@ def make_tools(home, settings=None) -> list:
             return (f"Failed: {exc}\nNext: tell the user; SEC access needs SEC_USER_AGENT, which they set "
                     "themselves; or sync again with fundamentals=False.")
         names = register_with_sophie(home, panel, sync_dir)
+        if rebuild and not limit:  # a trial panel (limit) never replaces the qlib folder the studies use
+            return (f"{format_status(m)}\nRegistered datasets: {', '.join(names)}.\n{rebuild_qlib(home)}\n"
+                    "Next: rerun what needs the new days (a backtest's cache is keyed by the data, so it recomputes).")
         return f"{format_status(m)}\nRegistered datasets: {', '.join(names)}.\n{NEXT_QLIB}"
 
     @tool
@@ -175,9 +179,17 @@ def make_tools(home, settings=None) -> list:
                 if not variant:
                     return "Error: name the variant to hold out (one, chosen from the in-sample results)"
                 v = st.run_holdout(variant, run, lambda *a: None)
+                sel = fs.selection(st, store)
+                if sel:
+                    st.data["selection"] = sel
+                    st.log(f"selection: best of {sel['n_trials']} trial(s), in-sample Deflated Sharpe "
+                           f"{fs._fmt(sel['dsr_in_sample'], '{:.2f}')}")
+                    st.save()
                 out = fs.write_record(st, home, store)
                 crit = "; ".join(f"{c['criterion']}: {'pass' if c['pass'] else 'fail'}" for c in v["criteria"])
-                return (f"Holdout {'ACCEPTED' if v['pass'] else 'REJECTED'} ({crit}). Record: {out}\n"
+                dsr_txt = (f" In-sample choice: best of {sel['n_trials']} trial(s), Deflated Sharpe "
+                           f"{fs._fmt(sel['dsr_in_sample'], '{:.2f}')} (under 0.95 = within the luck of choosing)." if sel else "")
+                return (f"Holdout {'ACCEPTED' if v['pass'] else 'REJECTED'} ({crit}).{dsr_txt} Record: {out}\n"
                         "Next: factor_strategy(action='report') to read the whole record, and the viewer's Factors tab to walk it layer "
                         "by layer. A new idea is a new strategy; factor strategies have no publishing step yet.")
             if action == "report":

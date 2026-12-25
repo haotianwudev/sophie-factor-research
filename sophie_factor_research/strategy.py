@@ -177,6 +177,13 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines.append(f"Optimizer: {o['solves']} solves, {o['fallbacks']} fallbacks to quantile weights, about "
                      f"{_fmt(o.get('avg_names'), '{:.0f}')} names; share of rebalances each limit was binding: " +
                      ", ".join(f"{k} {_fmt(v, '{:.0%}')}" for k, v in (o.get("binding_share") or {}).items()) + ".")
+    if fm.get("exposures"):
+        ex = sorted(fm["exposures"].items(), key=lambda kv: -abs(kv[1]))
+        lines.append("What the book bets on (style exposures: the long basket's mean rank minus the short basket's, -1..1; "
+                     "+ = higher values of the factor, so size below 0 = smaller stocks): "
+                     + ", ".join(f"{f} {v:+.2f}" for f, v in ex)
+                     + (f"; out of sample: " + ", ".join(f"{f} {v:+.2f}" for f, v in sorted(fm['exposures_oos'].items(), key=lambda kv: -abs(kv[1])))
+                        if fm.get("exposures_oos") else "") + f" (run `{focus['run_id']}`).")
     lines += ["", "## Costs and execution", LAYER_TEXT["backtest"] + f" Rebalance {p.get('rebalance', 'M')}, lag {p.get('lag', 1)} "
               f"day(s), {p.get('cost_bps', 5)} bp per side, borrow {p.get('borrow_bps', 50)} bp a year."]
     # 7 results
@@ -204,6 +211,12 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines += [f"| {c['criterion']} | {_fmt(c['value'], '{:.3f}')} | {_fmt(c['target'], '{:.3f}')} | {'yes' if c['pass'] else 'no'} |"
                   for c in verdict["criteria"]]
         g = (hold_run.get("metrics") or {}).get("gate")
+        sel = d.get("selection")
+        if sel and sel.get("dsr_in_sample") is not None:
+            lines += ["", f"Selection: `{sel['variant']}` was the best of {sel['n_trials']} trial(s) in-sample; its Deflated "
+                      f"Sharpe over the in-sample days is {sel['dsr_in_sample']:.2f}"
+                      + (" (under 0.95: picking the best of that many could produce this by chance)." if sel["dsr_in_sample"] < 0.95
+                         else " (above 0.95: unlikely to be the luck of the choice).")]
         if g:
             lines += ["", f"Pass gate ({'passed' if g['pass'] else 'not passed'}; a reading aid, the kill criteria decide):", "",
                       "| check | value | pass | asks |", "|---|---|---|---|"]
@@ -231,6 +244,39 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines.append("None yet: factor_strategy(action='explain') writes the NotebookLM source and the steps.")
     lines += ["", "## Paper trading", LAYER_TEXT["paper"], "", "## Changelog"] + [f"- {c}" for c in d.get("changelog", [])]
     return "\n".join(lines) + "\n"
+
+
+def selection(st: FactorStrategy, store) -> dict | None:
+    """How much luck the in-sample choice could hold: the chosen variant's Deflated Sharpe (Bailey & Lopez de Prado)
+    over its in-sample days, deflated by the number of trials (every in-sample variant, plus each setting of the
+    walk-forward grid) and the dispersion of the variants' Sharpe ratios. Under 0.95, the best in-sample variant's
+    edge is within what picking the best of that many could produce by chance."""
+    import numpy as np
+
+    from sophie_code.quant.metrics import dsr
+
+    hold = st.data["runs"].get("holdout") or {}
+    ins = st.data["runs"].get("in_sample") or {}
+    if not hold.get("variant") or hold["variant"] not in ins or not hasattr(store, "equity"):
+        return None
+    rets = {}
+    for v, rid in ins.items():
+        eq = store.equity(rid)
+        if eq is None or not len(eq):
+            continue
+        s = eq.iloc[:, 0] if hasattr(eq, "columns") else eq
+        rets[v] = s.astype(float).pct_change().dropna()
+    chosen = rets.get(hold["variant"])
+    if chosen is None or len(chosen) < 60:
+        return None
+    sharpes = {v: float(r.mean() / r.std()) for v, r in rets.items() if r.std()}
+    grid = st.data.get("grid") or {}
+    n_grid = int(np.prod([len(v) for v in grid.values()])) if grid and st.data["runs"].get("walk_forward") else 0
+    n_trials = max(1, len(rets) + n_grid)
+    sr_std = float(np.std(list(sharpes.values()), ddof=1)) if len(sharpes) > 1 else None
+    value = dsr(chosen, n_trials=n_trials, sr_std=sr_std)
+    return {"variant": hold["variant"], "n_trials": n_trials, "sr_std_per_day": sr_std, "dsr_in_sample": value,
+            "annual_sharpe_in_sample": {v: s * np.sqrt(252) for v, s in sharpes.items()}}
 
 
 def write_record(st: FactorStrategy, home, store) -> Path:

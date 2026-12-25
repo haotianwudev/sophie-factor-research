@@ -11,3 +11,8 @@ A SOPHIE plugin (see README.md). Before any change:
 3. Each layer is a registry (factors, checks, filters, models, constraints, cost models): add an entry, never
    branch code for one case. Anything only sophie-code's core can provide becomes a generic extension point there.
 4. Every change adds a dated entry to docs/PROGRESS.md and updates README.md where users would notice.
+5. **Live checks run SOPHIE from this repo's own environment**: `uv run --project F:\workspace\sophie-factor-research
+   python -m sophie_code -n "<task>" --project "us factor ls" -q`. There the plugin is this working tree (editable)
+   and SOPHIE is pinned by this repo's lock, so no other session's `uv sync` / `uv run` in sophie-code can swap in the
+   locked GitHub copy mid-check (that happened three times on 2026-12-24). `uv lock --upgrade-package sophie-code`
+   first when a core change is needed.

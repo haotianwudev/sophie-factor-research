@@ -17,7 +17,7 @@ from pathlib import Path
 from sophie_code.quant.engines import EngineResult
 from sophie_code.quant.engines.isolated import IsolatedEngine
 
-from sophie_factor_research.ls.worker.factors import DEFAULT_FACTORS, FACTORS
+from sophie_factor_research.ls.worker.factors import DEFAULT_FACTORS, EXPOSURE_FACTORS, FACTORS
 from sophie_factor_research.ls.worker.filters import FILTERS
 
 WORKER = Path(__file__).resolve().parent / "worker" / "main.py"
@@ -27,7 +27,7 @@ KNOWN = {"market", "benchmark", "factors", "rebalance", "lag", "quantile", "cost
 MODELS = ("composite", "ic_weighted", "lgbm")
 BUILDERS = ("quantile", "optimizer")
 OPTIMIZER_KEYS = {"risk_aversion", "turnover_penalty", "gross", "max_weight", "max_beta", "max_sector", "lookback", "shrink"}
-VERSION = 3  # bump when a change moves results (2: filters on by default; weights-based simulation; 3: gate on SOPHIE's OOS Sharpe)
+VERSION = 5  # bump when a change moves results (2: filters on; 3: gate on SOPHIE's OOS Sharpe; 4: exposures; 5: risk_aversion 200)
 
 GUIDE = """## qlib_ls engine (factor long/short, sophie-factor-research)
 
@@ -44,7 +44,7 @@ layer by layer:
    {filters}. Override a threshold (`{{"min_price": 10}}`) or turn one off (`{{"has_sector": false}}`).
 4. **Portfolio** (`builder`): `quantile` (default: long the top `quantile`, short the bottom, equal weight, 1x each
    side; `sector_neutral: true` takes them within each sector) or `optimizer` (cvxpy: maximize the z-scored score
-   minus risk_aversion x annual variance minus turnover_penalty x turnover, with sum w = 0, gross <= 2, each name
+   minus risk_aversion (200) x annual variance minus turnover_penalty x turnover, with sum w = 0, gross <= 2, each name
    <= max_weight 2%, |beta| <= max_beta 0.05, each sector's net <= max_sector 5%; `optimizer: {{...}}` overrides).
 5. **Backtest:** signal at the close of the last trading day of each month (or week); trade `lag` day(s) later
    at the close; hold with drift; costs per side traded and borrow on the short leg. `metrics.gate` is the pass
@@ -99,6 +99,7 @@ class QlibLsEngine(IsolatedEngine):
         import pandas as pd
 
         job = job_for(spec.params, Path(ds.path), spec.start, spec.end, mode="backtest", oos_start=spec.oos_start)
+        job["exposure_factors"] = exposure_factors(Path(ds.path))
         self.run_worker(job, workdir, timeout=int(spec.params.get("timeout", 1800)))
         daily = pd.read_csv(workdir / "report.csv", index_col=0, parse_dates=True)
         result = json.loads((workdir / "result.json").read_text())
@@ -107,6 +108,15 @@ class QlibLsEngine(IsolatedEngine):
             rescore_gate(result["metrics"]["gate"], equity, spec.oos_start)
         return EngineResult(equity=equity, trades=None, metrics=result.get("metrics", {}),
                             notes=result.get("notes", []), warnings=result.get("warnings", []))
+
+
+def exposure_factors(root: Path) -> list[str]:
+    """The style factors (EXPOSURE_FACTORS) whose fields this qlib folder has."""
+    try:
+        have = set(json.loads((root / "sophie_build.json").read_text()).get("fields", []))
+    except (OSError, ValueError):
+        return []
+    return [f for f in EXPOSURE_FACTORS if set(FACTORS[f]["needs"]) <= have]
 
 
 def rescore_gate(gate: dict, equity, oos_start: str) -> dict:

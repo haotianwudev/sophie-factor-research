@@ -223,7 +223,9 @@ function layerValue(key) {
   const c = man ? man.counts || {} : {};
   switch (key) {
     case "data": return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
-    case "factors": { const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];  // the charted run's own factors const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
+    case "factors": {  // the charted run's own factors (the variant shown), else the base spec's
+      const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];
+      const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
       return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"]; }
     case "model": return RUN ? ["IC " + num(m.ic_mean), (m.model || "composite") + " · t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
     case "filter": return RUN && m.eligible_avg != null ? [Math.round(m.eligible_avg) + " eligible", "per rebalance, after filters", "ok"]
@@ -276,6 +278,8 @@ function layerPanel(key) {
       : `<div class="muted">Not run yet.</div>`;
   } else if (key === "portfolio") {
     body = RUN ? `<div class="kpis">` + [["names per side", Math.round(m.avg_names_per_side || 0)], ["turnover / rebalance", num(m.avg_turnover, 2)], ["beta to SPY", num(m.beta, 2)], ["rebalances", m.rebalances]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+      (m.exposures ? `<div class="label" style="margin-top:14px">What the book bets on: style exposure, long basket's mean rank minus the short basket's (-1..1; + = higher values: size below 0 = smaller stocks)</div>` +
+        bars(Object.entries(m.exposures).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])), {fmt: v => (v >= 0 ? "+" : "") + v.toFixed(2)}) : "") +
       `<div class="label" style="margin-top:14px">Mean return per period by quintile of the score (Q5 = top, held long; Q1 = bottom, held short)</div>` + bars(Object.entries(RUN.quintiles)) +
       (m.optimizer ? `<div class="label" style="margin-top:14px">Optimizer: ${m.optimizer.solves} solves, ${m.optimizer.fallbacks} fallbacks; share of rebalances each limit was binding</div>` +
         bars(Object.entries(m.optimizer.binding_share || {}), {fmt: v => pct(v, 0)}) : "") +
@@ -295,6 +299,9 @@ function layerPanel(key) {
         (oos ? `<div class="label" style="margin-top:14px">Holdout, out of sample from ${esc(st.holdout_start)}</div><div class="kpis">` + [["CAGR", pct(oos.cagr)], ["Sharpe", num(oos.sharpe, 2)], ["PSR", num(oos.psr, 2)], ["max drawdown", pct(oos.max_drawdown)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l}</span></div>`).join("") + `</div>` : "") +
         (v ? `<div class="label" style="margin-top:14px">Kill criteria: ${v.pass ? "<span style='color:var(--green)'>ACCEPTED</span>" : "<span style='color:var(--red)'>REJECTED</span>"}</div><div class="table-wrap"><table><thead><tr><th>criterion</th><th>value</th><th>target</th><th>pass</th></tr></thead><tbody>` +
           v.criteria.map(c => `<tr><td>${esc(c.criterion)}</td><td class="num">${num(c.value)}</td><td class="num">${num(c.target)}</td><td>${c.pass ? "yes" : "no"}</td></tr>`).join("") + `</tbody></table></div>` : "") +
+        (st.selection && st.selection.dsr_in_sample != null ? `<div class="label" style="margin-top:14px">Selection</div><p>` +
+          `<code>${esc(st.selection.variant)}</code> was the best of ${st.selection.n_trials} trial(s) in-sample; Deflated Sharpe ` +
+          `<strong>${num(st.selection.dsr_in_sample, 2)}</strong> ${st.selection.dsr_in_sample < 0.95 ? "(under 0.95: within the luck of picking the best)" : "(above 0.95)"}.</p>` : "") +
         (m.gate ? `<div class="label" style="margin-top:14px">Pass gate: ${m.gate.pass ? "<span style='color:var(--green)'>passed</span>" : "<span style='color:var(--red)'>not passed</span>"} (a reading aid; the kill criteria decide)</div><div class="table-wrap"><table><thead><tr><th>check</th><th>value</th><th>pass</th><th>asks</th></tr></thead><tbody>` +
           m.gate.checks.map(c => `<tr><td>${esc(c.check)}</td><td class="num">${num(c.value)}</td><td>${c.pass ? "yes" : "no"}</td><td style="white-space:normal">${esc(c.about)}</td></tr>`).join("") + `</tbody></table></div>` : "") +
         ((RUN.warnings || []).length ? `<div class="label" style="margin-top:14px">Warnings</div>` + RUN.warnings.map(w => `<div class="err">• ${esc(w)}</div>`).join("") : "");

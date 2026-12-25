@@ -274,6 +274,20 @@ def ic_weighted(ranked: dict[str, pd.DataFrame], signs: dict[str, int], fwd: pd.
     return pd.DataFrame(scores).T, pd.DataFrame(wrows).T
 
 
+# ---- what the book bets on -----------------------------------------------------------------------------------------
+
+
+def exposures(weights: dict, ranked: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Per signal date and style factor: the book's exposure = sum of weight x the stock's rank (-0.5..0.5) of the
+    factor's raw value. With 1x long and 1x short that is the long basket's mean rank minus the short basket's,
+    from -1 to 1; e.g. size -0.3 means the book is tilted to smaller stocks."""
+    rows = {}
+    for t, w in weights.items():
+        rows[t] = {f: float((w * r.loc[t].reindex(w.index)).sum()) if t in r.index else np.nan
+                   for f, r in ranked.items()}
+    return pd.DataFrame(rows).T.sort_index()
+
+
 # ---- the pass gate ------------------------------------------------------------------------------------------------
 
 GATE = [  # (metric, op, target, what it asks)

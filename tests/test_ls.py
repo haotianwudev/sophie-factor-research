@@ -278,3 +278,31 @@ def test_gate_uses_sophies_oos_sharpe():
     ls_engine.rescore_gate(g, equity, "2019-01-01")
     oos = split_metrics(equity, None, "2019-01-01")[1]
     assert next(c for c in g["checks"] if c["metric"] == "oos_sharpe")["value"] == pytest.approx(oos["sharpe"])
+
+
+def test_exposures_say_what_the_book_bets_on(tmp_path, monkeypatch):
+    w = pd.Series({"A": 0.5, "B": 0.5, "C": -0.5, "D": -0.5})
+    t = pd.Timestamp("2020-01-31")
+    ranked = {"size": pd.DataFrame({"A": [-0.4], "B": [-0.3], "C": [0.3], "D": [0.4]}, index=[t])}
+    ex = lsmath.exposures({t: w}, ranked)
+    assert ex.loc[t, "size"] == pytest.approx(-0.7)  # longs small, shorts big: tilted to small stocks
+    # a book on mom_12_1 whose picks are also the smallest stocks: the warning names the hidden bet
+    close, signal = _market(n_days=400, skill=0.003)
+    mod = _worker_module(monkeypatch, close, signal)
+    data = mod.load(None)
+    data["factors"]["size"] = -signal.reindex(columns=data["close"].columns)  # high momentum = small here
+    job = {"factors": ["mom_12_1"], "exposure_factors": ["mom_12_1", "size"], "benchmark": "SPY", "market": "sp500",
+           "start": "2020-01-01", "end": "2021-07-01", "rebalance": "M", "lag": 1, "quantile": 0.2, "cost_bps": 5,
+           "borrow_bps": 50, "oos_start": "2021-01-01", "filters": {"has_sector": False}}
+    mod.run_backtest(job, tmp_path)
+    res = json.loads((tmp_path / "result.json").read_text())
+    m = res["metrics"]
+    assert m["exposures"]["mom_12_1"] > 0.5 and m["exposures"]["size"] < -0.5 and m["exposures_oos"]["size"] < -0.5
+    assert (tmp_path / "exposures.csv").is_file() and any("what the book bets on" in n for n in res["notes"])
+    # measuring size alone: the largest exposure is a factor the strategy does not use, so it is called out
+    mod.run_backtest({**job, "exposure_factors": ["size"]}, tmp_path)
+    warns = json.loads((tmp_path / "result.json").read_text())["warnings"]
+    assert any("largest exposure is size" in w for w in warns)
+    # measuring its own factor only: no such warning
+    mod.run_backtest({**job, "exposure_factors": ["mom_12_1"]}, tmp_path)
+    assert not any("largest exposure" in w for w in json.loads((tmp_path / "result.json").read_text())["warnings"])

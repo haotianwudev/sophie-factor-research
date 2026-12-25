@@ -144,11 +144,15 @@ def test_plugin_tools_reply_with_next_step(tmp_path, monkeypatch):
         return m
     monkeypatch.setattr(plugin, "sync_equity_panel", fake_sync)
     monkeypatch.setattr(plugin, "register_with_sophie", lambda h, p, s: ["sp500_bars", "sp500_fund", "sp500_membership"])
+    rebuilt = []
+    monkeypatch.setattr(plugin, "rebuild_qlib", lambda h: rebuilt.append(h) or "Built `sp500_qlib`")
     status_tool, sync_tool = plugin.make_tools(home)[:2]
     assert "not been built" in status_tool.invoke({}) and "equity_panel_sync" in status_tool.invoke({})
-    reply = sync_tool.invoke({"limit": 2})
-    assert "Registered datasets: sp500_bars" in reply and 'quant_setup("build_qlib_data"' in reply
-    assert (seen["panel"], seen["sync_dir"]) == paths(tmp_path) and seen["limit"] == 2
+    reply = sync_tool.invoke({"limit": 2})  # a trial never replaces the qlib folder
+    assert "Registered datasets: sp500_bars" in reply and 'quant_setup("build_qlib_data"' in reply and not rebuilt
+    reply = sync_tool.invoke({})
+    assert "Built `sp500_qlib`" in reply and rebuilt == [home]
+    assert (seen["panel"], seen["sync_dir"]) == paths(tmp_path) and seen["limit"] is None  # the last call: a full sync
 
     def no_sec(**kw):
         raise plugin.SourceError("SEC_USER_AGENT is not set")
