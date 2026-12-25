@@ -324,3 +324,83 @@ def test_a_folder_without_sectors_runs_price_factors_only(tmp_path):
     for bad in ({"neutralize": "sector"}, {"builder": "optimizer"}, {"sector_neutral": True}):
         assert "no $sector" in " ".join(ls_engine.check_params({**p, **bad}, root, "2010-01-01", "2020-12-31")[0])
     assert ls_engine.has_sectors(_qlib_root(tmp_path))  # the panel's folder says so in sophie_build.json
+
+
+def test_sample_risk_is_the_old_variance():
+    from sophie_factor_research.ls.worker import riskmodel
+
+    rng = np.random.default_rng(2)
+    names = [f"S{i}" for i in range(30)]
+    r = pd.DataFrame(rng.normal(0, 0.01, (252, 30)), columns=names)
+    w = pd.Series(rng.normal(0, 0.02, 30), index=names)
+    rk = riskmodel.sample(names, r, None, {"shrink": 0.5})
+    rc = (r - r.mean()).to_numpy()
+    old = 252 * (0.5 * np.sum((rc @ w.to_numpy()) ** 2) / len(r) + 0.5 * np.sum(r.var().to_numpy() * w.to_numpy() ** 2))
+    assert abs(rk.var(w) - old) < 1e-12
+
+
+def _factor_panel(n=80, days=400, seed=3):
+    """Returns driven by a market, 4 sectors and one style factor, plus noise: what toraniko should recover."""
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2020-01-01", periods=days)
+    names = [f"S{i:02d}" for i in range(n)]
+    sector = pd.DataFrame(np.tile([float(i % 4) for i in range(n)], (days, 1)), index=idx, columns=names)
+    expo = pd.DataFrame(np.tile(rng.normal(size=n), (days, 1)), index=idx, columns=names)
+    mkt, sec_f, sty_f = rng.normal(0, 0.01, days), rng.normal(0, 0.005, (days, 4)), rng.normal(0, 0.004, days)
+    rets = (mkt[:, None] + sec_f[:, [i % 4 for i in range(n)]] + sty_f[:, None] * expo.to_numpy()
+            + rng.normal(0, 0.01, (days, n)))
+    rets = pd.DataFrame(rets, index=idx, columns=names)
+    member = pd.DataFrame(True, index=idx, columns=names)
+    return rets, sector, expo, member
+
+
+def test_toraniko_risk_model_recovers_the_factors_and_drives_the_optimizer():
+    pytest.importorskip("toraniko")
+    pytest.importorskip("cvxpy")
+    from sophie_factor_research.ls.worker import optimizer, riskmodel
+
+    rets, sector, expo, member = _factor_panel()
+    est = riskmodel.estimate(rets, None, sector, {"mom_12_1": expo}, member)
+    assert {"market", "mom_12_1"} <= set(est["factor_returns"].columns) and len(est["factor_returns"]) == len(rets)
+    t = rets.index[-1]
+    names = list(rets.columns)
+    o = {**optimizer.DEFAULTS, "risk_model": "toraniko"}
+    rk = riskmodel.toraniko(names, rets.iloc[-252:], t, o, {"toraniko": est})
+    # an equal-weight long book carries the market: its forecast is close to its realized variance
+    w = pd.Series(1 / len(names), index=names)
+    realized = float(252 * (rets.iloc[-252:] @ w).var())
+    assert 0.7 < rk.var(w) / realized < 1.3
+    # a style-tilted dollar-neutral book is mostly specific + style risk, far below the long book's
+    tilt = pd.Series(np.sign(expo.iloc[-1]), index=names)
+    tilt = tilt - tilt.mean()
+    tilt = tilt / tilt.abs().sum() * 2
+    assert rk.var(tilt) < rk.var(w * 2)
+    alpha = pd.Series(np.linspace(-1, 1, len(names)), index=names)
+    wt, rep = optimizer.optimize(alpha, rets.iloc[-252:], None, sector.iloc[-1], None, o, rk)
+    assert rep["status"].startswith("optimal") and rep["risk_model"] == "toraniko" and abs(wt.sum()) < 1e-4
+    assert rep["forecast_vol"] > 0
+
+
+def test_bias_statistic_is_one_for_a_calibrated_forecast():
+    from sophie_factor_research.ls.worker import riskmodel
+
+    rng = np.random.default_rng(4)
+    dates = pd.bdate_range("2015-01-30", periods=120, freq="BME")
+    vol = 0.10  # annual
+    held = {t: pd.Series([1.0], index=["A"]) for t in dates}
+    fwd = pd.DataFrame({"A": rng.normal(0, vol * np.sqrt(21 / 252), len(dates))}, index=dates)
+    days = {t: 21 for t in dates}
+    good = riskmodel.bias(held, fwd, {t: vol ** 2 for t in dates}, days)
+    low = riskmodel.bias(held, fwd, {t: (vol / 2) ** 2 for t in dates}, days)
+    assert 0.8 < good["bias"] < 1.2 and low["bias"] > 1.6 and good["rebalances"] == 120
+    assert riskmodel.bias(dict(list(held.items())[:5]), fwd, {t: vol ** 2 for t in dates}, days) is None
+
+
+def test_check_params_risk_model(tmp_path):
+    root = _qlib_root(tmp_path, fields=("close", "factor", "volume"))  # price fields only: no style needs shares
+    errors, _ = ls_engine.check_params({"builder": "optimizer", "optimizer": {"risk_model": "barra"}, "filters": {"has_sector": False}},
+                                       root, "2020-01-01", "2021-01-01")
+    assert any("risk_model must be" in e for e in errors)
+    _, warns = ls_engine.check_params({"optimizer": {"risk_model": "toraniko"}, "filters": {"has_sector": False}},
+                                      root, "2020-01-01", "2021-01-01")
+    assert any("only by builder optimizer" in w for w in warns)

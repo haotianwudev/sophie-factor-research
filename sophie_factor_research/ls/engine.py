@@ -26,8 +26,10 @@ KNOWN = {"market", "benchmark", "factors", "rebalance", "lag", "quantile", "cost
          "sector_neutral", "optimizer"}
 MODELS = ("composite", "ic_weighted", "lgbm")
 BUILDERS = ("quantile", "optimizer")
-OPTIMIZER_KEYS = {"risk_aversion", "turnover_penalty", "gross", "max_weight", "max_beta", "max_sector", "lookback", "shrink"}
-VERSION = 5  # bump when a change moves results (2: filters on; 3: gate on SOPHIE's OOS Sharpe; 4: exposures; 5: risk_aversion 200)
+OPTIMIZER_KEYS = {"risk_aversion", "turnover_penalty", "gross", "max_weight", "max_beta", "max_sector", "lookback", "shrink",
+                  "risk_model"}
+RISK_MODELS = ("sample", "toraniko")  # ls/worker/riskmodel.py:RISK_MODELS
+VERSION = 6  # bump when a change moves results (2: filters on; 3: gate on SOPHIE's OOS Sharpe; 4: exposures; 5: risk_aversion 200; 6: risk models + bias check)
 
 GUIDE = """## qlib_ls engine (factor long/short, sophie-factor-research)
 
@@ -46,6 +48,12 @@ layer by layer:
    side; `sector_neutral: true` takes them within each sector) or `optimizer` (cvxpy: maximize the z-scored score
    minus risk_aversion (200) x annual variance minus turnover_penalty x turnover, with sum w = 0, gross <= 2, each name
    <= max_weight 2%, |beta| <= max_beta 0.05, each sector's net <= max_sector 5%; `optimizer: {{...}}` overrides).
+   The variance comes from `optimizer.risk_model`: `sample` (default: the last `lookback` days' covariance, shrunk
+   halfway to the diagonal) or `toraniko` (a Barra-style factor model, github.com/0xfdf/toraniko: daily market +
+   sector + style factor returns from the folder's own size/momentum/volatility/reversal/ep/bm, covariance B F B' + D).
+   Every optimizer run reports `risk_check`: the bias statistic of its model (std of each month's return over its
+   forecast volatility; 1 = calibrated, above = risk under-forecast); with `toraniko` the sample model is graded on
+   the same books too, so one run compares the two.
 5. **Backtest:** signal at the close of the last trading day of each month (or week); trade `lag` day(s) later
    at the close; hold with drift; costs per side traded and borrow on the short leg. `metrics.gate` is the pass
    checklist: rank IC t > 2, out-of-sample Sharpe > 0.5, out-of-sample |beta| < 0.2, at least 3 years out of
@@ -225,6 +233,13 @@ def check_params(p: dict, root: Path, start, end, available=(True, ""), report: 
     bad_o = sorted(set(p.get("optimizer") or {}) - OPTIMIZER_KEYS)
     if bad_o:
         errors.append(f"unknown optimizer settings {bad_o}; settings: {', '.join(sorted(OPTIMIZER_KEYS))}")
+    rm = (p.get("optimizer") or {}).get("risk_model", "sample")
+    if rm not in RISK_MODELS:
+        errors.append(f"optimizer risk_model must be one of {RISK_MODELS}")
+    elif rm != "sample" and p.get("builder") != "optimizer":
+        warns.append(f"risk_model {rm} is used only by builder optimizer")
+    elif rm == "toraniko" and have is not None and not exposure_factors(root):
+        errors.append(f"risk_model toraniko needs style factors ({', '.join(EXPOSURE_FACTORS)}); {root.name} has fields for none")
     from sophie_factor_research.ls.worker.filters import resolve
 
     wants_sector = (p.get("neutralize") == "sector" or p.get("sector_neutral") or p.get("builder") == "optimizer"

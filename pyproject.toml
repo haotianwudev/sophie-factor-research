@@ -1,6 +1,6 @@
 [project]
 name = "sophie-factor-research"
-version = "0.8.0"
+version = "0.9.0"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"
@@ -26,7 +26,13 @@ factors = "sophie_factor_research.viewer:tab"
 [dependency-groups]
 # Develop and test on its own: SOPHIE from GitHub, with the quant extra (datasets, engines, runner).
 # lightgbm (+ scikit-learn, its sklearn API) and cvxpy: the model and optimizer tests (in production they run in qlib's environment, which has both)
-dev = ["sophie-code[quant]>=0.28.0", "pytest>=8", "lightgbm>=4", "scikit-learn>=1.3", "cvxpy>=1.5"]
+# toraniko + polars: the toraniko risk model's tests (in production installed in qlib's environment, see riskmodel.INSTALL_HINT)
+dev = ["sophie-code[quant]>=0.28.0", "pytest>=8", "lightgbm>=4", "scikit-learn>=1.3", "cvxpy>=1.5", "polars>=1.0",
+       "toraniko>=1.1.1"]
+
+[tool.uv]
+# toraniko 1.1.1 pins numpy ~=1.26 but is plain numpy code that runs on numpy 2 (checked 2026-12-25); keep numpy 2
+override-dependencies = ["numpy>=1.26"]
 
 [tool.uv.sources]
 sophie-code = { git = "https://github.com/haotianwudev/sophie-code" }

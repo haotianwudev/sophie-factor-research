@@ -2,8 +2,8 @@
 
     <qlib python> -I main.py <job.json>
 
-It imports qlib, pandas, numpy and its sibling modules (factors, filters, lsmath; models and optimizer when the job
-asks for them), nothing from SOPHIE or this package (neither is installed in qlib's environment). `-I` drops the
+It imports qlib, pandas, numpy and its sibling modules (factors, filters, lsmath; models, optimizer and riskmodel
+when the job asks for them; toraniko and polars for the toraniko risk model), nothing from SOPHIE or this package (neither is installed in qlib's environment). `-I` drops the
 script's folder from sys.path, so it is put back explicitly.
 
 job.json (written by sophie_factor_research.ls.engine):
@@ -88,6 +88,18 @@ def load(job: dict) -> dict:
             "sector": _wide(raw, "sector") if "sector" in raw.columns else None}
 
 
+def toraniko_estimate(job: dict, data: dict, rets: pd.DataFrame) -> dict:
+    """The toraniko factor model's daily factor returns and residuals over the whole run, from the folder's style
+    factors (exposure_factors), sectors and market value (from `size` = log market value; equal weights without it)."""
+    import riskmodel
+
+    styles = {n: data["factors"][n] for n in job.get("exposure_factors") or [] if n in data["factors"]}
+    if not styles:
+        raise SystemExit("toraniko risk model: the folder has none of the style factors " + ", ".join(EXPOSURE_FACTORS))
+    mcap = np.exp(data["factors"]["size"]) if "size" in data["factors"] else None
+    return riskmodel.estimate(rets, mcap, data["sector"], styles, data["member"])
+
+
 def universe(job: dict, data: dict, dates) -> tuple[pd.DataFrame, dict]:
     """Layer 3: members on each signal date that pass every active filter, and the mean number each filter
     excluded per date (counted among members, each filter on its own)."""
@@ -147,12 +159,20 @@ def run_backtest(job: dict, out: Path) -> None:
     sector_t = data["sector"].loc[sig["dates"]] if data["sector"] is not None else None
     rets = close.pct_change(fill_method=None)
     opt_reports, fallbacks = [], 0
+    risk_ctx, forecasts = {}, {}  # risk models' shared estimates; {model: {t: forecast annual variance of the book}}
 
     if job.get("builder") == "optimizer":
         import optimizer
 
+        import riskmodel
+
         opts = dict(job.get("optimizer") or {})
-        look = int(opts.get("lookback", optimizer.DEFAULTS["lookback"]))
+        o = {**optimizer.DEFAULTS, **opts}
+        look = int(o["lookback"])
+        # the model the optimizer uses; with toraniko the in-house sample model is graded on the same books (the check)
+        graded = ["sample"] if o["risk_model"] == "sample" else [o["risk_model"], "sample"]
+        if o["risk_model"] == "toraniko":
+            risk_ctx["toraniko"] = toraniko_estimate(job, data, rets)
 
         def build(t, d0, prev):
             nonlocal fallbacks
@@ -160,13 +180,17 @@ def run_backtest(job: dict, out: Path) -> None:
             if len(alpha) < 20:
                 return None
             hist = rets.loc[:t].iloc[-look:]
+            names = list(alpha.index)
+            models = {m: riskmodel.RISK_MODELS[m](names, hist, t, o, risk_ctx) for m in graded}
             w, rep = optimizer.optimize(alpha, hist, bench.loc[hist.index] if bench is not None else None,
-                                        sector_t.loc[t] if sector_t is not None else None, prev, opts)
+                                        sector_t.loc[t] if sector_t is not None else None, prev, opts, models[graded[0]])
             rep["date"] = str(t.date())
             opt_reports.append(rep)
             if w is None:
                 fallbacks += 1
-                return lsmath.quantile_weights(alpha, q, sector_t.loc[t] if job.get("sector_neutral") and sector_t is not None else None)
+                w = lsmath.quantile_weights(alpha, q, sector_t.loc[t] if job.get("sector_neutral") and sector_t is not None else None)
+            for m, rk in models.items():
+                forecasts.setdefault(m, {})[t] = rk.var(w)
             return w
     else:
         def build(t, d0, prev):
@@ -220,6 +244,13 @@ def run_backtest(job: dict, out: Path) -> None:
                           "avg_names": float(np.mean([r["names"] for r in ok])) if ok else None,
                           "binding_share": {b: float(np.mean([b in r.get("binding", []) for r in ok])) if ok else None
                                             for b in ("gross", "max_weight", "max_beta", "max_sector")}}
+    if forecasts:
+        import riskmodel
+
+        pos = {d: i for i, d in enumerate(close.index)}
+        days = {t: pos[d1] - pos[d0] for t, d0, d1 in windows}
+        m["risk_check"] = {k: riskmodel.bias(held, sig["fwd"], f, days) for k, f in forecasts.items()}
+        m["risk_model"] = next(iter(forecasts))
     m["gate"] = lsmath.gate(m, daily["ls_ret"], daily["bench"] if bench is not None else None, job.get("oos_start"))
     ex = lsmath.exposures(held, sig["style"]) if sig["style"] else pd.DataFrame()
     if len(ex):
@@ -254,6 +285,14 @@ def run_backtest(job: dict, out: Path) -> None:
         if abs(v) >= 0.25 and top not in job["factors"]:
             warns.append(f"the book's largest exposure is {top} ({v:+.2f}), which is not one of its factors: the result "
                          f"may be a {top} bet more than the strategy's own signal")
+    for k, b in (m.get("risk_check") or {}).items():
+        if b:
+            notes.append(f"risk model {k}: bias statistic {b['bias']:.2f} over {b['rebalances']} rebalances "
+                         f"(1 = calibrated; 95% band {b['band_95'][0]}-{b['band_95'][1]}; above: risk under-forecast), "
+                         f"mean forecast volatility {b['forecast_vol_ann']:.1%}")
+            if not b["band_95"][0] <= b["bias"] <= b["band_95"][1]:
+                warns.append(f"risk model {k} is not calibrated on this book: bias {b['bias']:.2f} "
+                             + ("(it under-forecasts risk)" if b["bias"] > 1 else "(it over-forecasts risk)"))
     if fallbacks:
         warns.append(f"the optimizer failed on {fallbacks} of {len(opt_reports)} rebalances (quantile weights used instead)")
     if m["quintile_mean_returns"]:

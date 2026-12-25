@@ -1,5 +1,30 @@
 # Progress (newest first)
 
+## 2026-12-25 — 0.9.0: risk models for the optimizer (toraniko) and the bias check
+
+**What changed**
+- **Risk-model registry** (`ls/worker/riskmodel.py:RISK_MODELS`), chosen with `optimizer.risk_model`: `sample` (the
+  in-house model, default, same variance as before) and `toraniko`, a Barra-style factor model from
+  [toraniko](https://github.com/0xfdf/toraniko) 1.1.1: each day, returns regressed on market + sector + style
+  exposures (sqrt market-value weights, sectors summing to the market, styles orthogonalized to them); styles are
+  the folder's EXPOSURE_FACTORS, winsorized 5% and z-scored daily; covariance B F B' + D over `lookback` days.
+- **The check:** every optimizer run reports `risk_check` = the bias statistic per model (std of the held book's
+  window return over its forecast volatility; 95% band 1 ± sqrt(2/n)); a model outside the band warns. A toraniko run
+  also grades the sample model on its books. engine VERSION 6.
+- **toraniko 1.1.1's own loop fails on our panel** (`estimate_factor_returns` builds residuals from per-day dicts:
+  polars "extra key in dict" when the stocks change from day to day), so the day loop is ours and calls its
+  estimator `toraniko.model._factor_returns`. It pins numpy ~=1.26 but runs on numpy 2: installed in qlib's env
+  with `--no-deps` (+ polars); the dev group has it under a `[tool.uv] override-dependencies` numpy>=1.26.
+
+**First result** (ep, sector-demeaned, optimizer, sp500_qlib 2011-2020, in sample only; runs db87920d7572 sample,
+e3c6ed5fbb23 toraniko): sample model bias 1.12 (band 0.87-1.13), vol 4.5%, ~141 names, Sharpe -0.16; toraniko
+bias 1.43 (under-forecasts), its books vol 5.5%, ~122 names, Sharpe -0.36, max drawdown -26%; the sample model graded
+on toraniko's books: 1.08. Default stays `sample`. Ideas: exponential weighting (half-life), a specific-risk floor,
+industry rather than sector granularity.
+
+**Verified:** 34 tests (new: the sample risk equals the old variance; toraniko recovers a planted factor structure and
+drives the optimizer; the bias statistic is ~1 when calibrated; spec checks); two live runs above (toraniko 27 s).
+
 ## 2026-12-25 — 0.8.0: other markets (a China A-share example); reports rank the backtest's universe
 
 **What changed**

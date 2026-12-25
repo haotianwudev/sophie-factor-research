@@ -188,7 +188,8 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         f" Builder `quantile`: top and bottom {float(p.get('quantile', 0.2)):.0%}" + (", within each sector." if p.get("sector_neutral") else ".")
         if builder == "quantile" else
         " Builder `optimizer` (cvxpy): the score against annual variance and turnover, dollar-neutral, with limits on "
-        "gross, each name, beta and each sector's net.")]
+        "gross, each name, beta and each sector's net; variance from the "
+        f"{(p.get('optimizer') or {}).get('risk_model', 'sample')} risk model.")]
     if fm.get("optimizer"):
         o = fm["optimizer"]
         lines.append(f"Optimizer: {o['solves']} solves, {o['fallbacks']} fallbacks to quantile weights, about "

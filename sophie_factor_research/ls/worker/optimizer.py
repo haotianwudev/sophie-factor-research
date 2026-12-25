@@ -6,8 +6,9 @@ the limits a long/short desk runs with. cvxpy in qlib's environment; imported la
                |beta . w| <= max_beta, |sum of w in each sector| <= max_sector
 
 alpha: the score that date, z-scored across the eligible stocks. risk(w): the annual variance of the portfolio's
-return estimated from the last `lookback` days, shrunk halfway toward each stock's own variance (a stable estimate for
-hundreds of stocks from one year of data). beta: each stock's beta to the benchmark over the same days.
+return under the risk model (riskmodel.py; `risk_model`): `sample` (default) estimates it from the last `lookback`
+days, shrunk halfway toward each stock's own variance (a stable estimate for hundreds of stocks from one year of
+data); `toraniko` from a Barra-style factor model. beta: each stock's beta to the benchmark over the same days.
 """
 
 from __future__ import annotations
@@ -20,13 +21,14 @@ import pandas as pd
 # ~150 names instead of ~108, volatility falls from 7.6% to 5.0% and the beta limit binds 6% of months instead of 44%.
 # Gross and the per-name limit bind every month at any setting: a linear alpha always wants full exposure.
 DEFAULTS = {"risk_aversion": 200.0, "turnover_penalty": 0.2, "gross": 2.0, "max_weight": 0.02, "max_beta": 0.05,
-            "max_sector": 0.05, "lookback": 252, "shrink": 0.5}
+            "max_sector": 0.05, "lookback": 252, "shrink": 0.5, "risk_model": "sample"}
 
 
 def optimize(alpha: pd.Series, rets: pd.DataFrame, bench: pd.Series | None, sector: pd.Series | None,
-             prev: pd.Series | None, opts: dict) -> tuple[pd.Series | None, dict]:
+             prev: pd.Series | None, opts: dict, risk=None) -> tuple[pd.Series | None, dict]:
     """(weights, a report of the constraints and the solve). rets: daily returns of the candidates, last `lookback`
-    days, columns = alpha's index. Returns (None, report) when the problem cannot be solved."""
+    days, columns = alpha's index. risk: a riskmodel.Risk for alpha's index (None: the sample model). Returns
+    (None, report) when the problem cannot be solved."""
     import cvxpy as cp
 
     o = {**DEFAULTS, **(opts or {})}
@@ -35,11 +37,15 @@ def optimize(alpha: pd.Series, rets: pd.DataFrame, bench: pd.Series | None, sect
     if len(r) < 60 or len(names) < 20:
         return None, {"status": "too little data"}
     a = ((alpha - alpha.mean()) / (alpha.std() or 1.0)).to_numpy()
-    rc = (r - r.mean()).to_numpy()
-    var = r.var().to_numpy()
+    if risk is None:
+        try:
+            from . import riskmodel  # imported as a package (tests)
+        except ImportError:
+            import riskmodel  # the worker script: its folder is on sys.path
+        risk = riskmodel.sample(names, r, None, o)
     w = cp.Variable(len(names))
     # annual variance of the portfolio's return (x 252), so it is on the scale of the z-scored alpha
-    risk = 252 * ((1 - o["shrink"]) * cp.sum_squares(rc @ w) / len(r) + o["shrink"] * cp.sum(cp.multiply(var, cp.square(w))))
+    var_w = risk.cvx(w)
     wp = prev.reindex(names).fillna(0.0).to_numpy() if prev is not None else np.zeros(len(names))
     cons = [cp.sum(w) == 0, cp.norm1(w) <= o["gross"], cp.abs(w) <= o["max_weight"]]
     b = None
@@ -54,7 +60,7 @@ def optimize(alpha: pd.Series, rets: pd.DataFrame, bench: pd.Series | None, sect
         for code in sec.dropna().unique():
             mask = (sec == code).to_numpy().astype(float)
             cons.append(cp.abs(mask @ w) <= o["max_sector"])
-    obj = cp.Maximize(a @ w - o["risk_aversion"] * risk - o["turnover_penalty"] * cp.norm1(w - wp))
+    obj = cp.Maximize(a @ w - o["risk_aversion"] * var_w - o["turnover_penalty"] * cp.norm1(w - wp))
     prob = cp.Problem(obj, cons)
     try:
         prob.solve(solver=cp.CLARABEL)
@@ -64,7 +70,7 @@ def optimize(alpha: pd.Series, rets: pd.DataFrame, bench: pd.Series | None, sect
         return None, {"status": prob.status}
     x = pd.Series(np.where(np.abs(w.value) < 1e-5, 0.0, w.value), index=names)
     x = x[x != 0]
-    rep = {"status": prob.status, "names": int(len(x)), "gross": float(x.abs().sum()), "net": float(x.sum()),
+    rep = {"status": prob.status, "risk_model": risk.model, "forecast_vol": float(np.sqrt(max(risk.var(x), 0.0))), "names": int(len(x)), "gross": float(x.abs().sum()), "net": float(x.sum()),
            "max_weight": float(x.abs().max()) if len(x) else 0.0,
            "beta": float(b @ w.value) if b is not None else None,
            "max_sector_net": float(max((abs(x[sec.reindex(x.index) == c].sum()) for c in sec.dropna().unique()), default=0.0))

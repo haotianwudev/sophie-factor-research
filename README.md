@@ -94,6 +94,8 @@ ls/worker/lsmath.py    pandas/numpy only: clip + rank, sector demeaning, composi
                        sector-neutral), the weights-based simulation, the pass gate
 ls/worker/models.py    LightGBM retrained year by year on the years before (labels overlapping the test year purged)
 ls/worker/optimizer.py cvxpy: score vs annual variance and turnover; dollar-neutral, gross, per-name, beta, sector limits
+ls/worker/riskmodel.py risk models for the optimizer (sample covariance; toraniko's Barra-style factor model) and the
+                       bias statistic that grades them
 ls/worker/main.py      runs in qlib's environment: loads the factors and prices with qlib, then lsmath
 ls/engine.py           SOPHIE's side: spec checks (factors exist, the folder has their fields), the guide, results
 ls/report.py           factor reports, cached under SOPHIE_HOME/quant/factor_reports/<id>/
@@ -108,6 +110,17 @@ windows line up; a real factor's IC is measured on the window the portfolio earn
 **Portfolio and costs:** long the top `quantile` (20%), short the bottom, equal weight, 1x equity each side
 (dollar-neutral, gross 2x), or the cvxpy optimizer (risk aversion 200 by default: about 150 names, the beta limit rarely
 binding); costs 5 bp per side of every dollar traded, borrow 50 bp a year on the short leg.
+
+**Risk models (`optimizer.risk_model`):** `sample` (default: a year's sample covariance shrunk halfway to the diagonal)
+or `toraniko` (a Barra-style factor model from [toraniko](https://github.com/0xfdf/toraniko): daily market + sector +
+style factor returns estimated from the panel's own size, momentum, volatility, reversal, ep and bm; covariance
+B F B' + D). Every optimizer run reports `risk_check`, the bias statistic (the std of each month's return over its
+forecast volatility: 1 is calibrated, above 1 the model under-forecasts risk); a `toraniko` run grades the sample
+model on the same books, so one run compares both. toraniko runs in qlib's environment and is installed there
+without its numpy 1.26 pin: `uv pip install --python <SOPHIE_HOME>/quant/envs/qlib/Scripts/python.exe polars` then
+`... --no-deps toraniko==1.1.1`. First comparison (ep optimizer, 2011-2020, in sample): the sample model is
+calibrated (bias 1.12), toraniko under-forecasts (1.43) and its book was riskier (vol 5.5% vs 4.5%); default stays
+`sample`.
 
 **What the book bets on:** every backtest reports its exposures to six style factors (size, momentum, volatility,
 reversal, earnings yield, book-to-market, when the folder has their fields): the long basket's mean rank minus the
