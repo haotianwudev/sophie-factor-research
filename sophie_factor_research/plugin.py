@@ -8,7 +8,7 @@ from sophie_factor_research.panel.sources import SourceError
 from sophie_factor_research.panel.sync import format_status, last_status, register_with_sophie, sync_equity_panel
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
-Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). Report rank IC, quintiles, legs, beta, then return after costs, with every warning. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
+Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate. The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
 
 ASK_BEFORE = ["equity_panel_sync"]
@@ -80,7 +80,8 @@ def make_tools(home, settings=None) -> list:
     @tool
     def factor_strategy(action: str, name: str = "", hypothesis: str = "", base: dict | None = None,
                         variants: dict | None = None, kill: list | None = None, holdout_start: str = "",
-                        variant: str = "") -> str:
+                        variant: str = "", grid: dict | None = None, train_years: int = 5, test_years: int = 2,
+                        objective: str = "sharpe") -> str:
         """A factor long/short strategy (engine qlib_ls; option strategies use option_study instead), written down
         before it is tested and run in a fixed order. action:
         - list: the strategies and their stage
@@ -88,8 +89,11 @@ def make_tools(home, settings=None) -> list:
           "qlib_ls", data, start, end, params with factors...), variants ({label: param overrides}, e.g.
           {"mom": {"factors": ["mom_12_1"]}, "mom_rev": {"factors": ["mom_12_1", "rev_1m"]}}), kill (criteria for the
           holdout's out-of-sample numbers, e.g. [{"metric": "sharpe", "op": ">", "value": 0.5}, {"metric":
-          "max_drawdown", "op": ">", "value": -0.2}]), holdout_start (nothing from here on is looked at until the holdout)
+          "max_drawdown", "op": ">", "value": -0.2}]), holdout_start (nothing from here on is looked at until the holdout),
+          grid (optional, for walk_forward: {param: [values]}, e.g. {"quantile": [0.1, 0.2, 0.3]})
         - in_sample: every variant to the day before holdout_start, plus a factor report on the same dates
+        - walk_forward (optional, needs a grid): tune the grid on `train_years`, test on the next `test_years`, roll,
+          all before holdout_start; `variant` (default the first); shows whether the choice is stable
         - holdout: ONE `variant` over the whole period with oos_start = holdout_start; the kill criteria decide;
           once per strategy, whatever the result
         - report: regenerate and show STRATEGY.md (also shown in the viewer's Factors tab)
@@ -120,7 +124,8 @@ def make_tools(home, settings=None) -> list:
                     return "Error: a factor strategy's base spec uses engine qlib_ls"
                 if any("vs" in k for k in kill or []):
                     return 'Error: factor kill criteria compare with a value ({"metric": ..., "op": ..., "value": ...})'
-                st = fs.FactorStrategy.create(base_dir, name, hypothesis, spec, variants or {}, kill or [], holdout_start)
+                st = fs.FactorStrategy.create(base_dir, name, hypothesis, spec, variants or {}, kill or [], holdout_start,
+                                              grid)
                 fs.write_record(st, home, store)
                 return (f"Strategy {st.data['name']} set up in {st.folder} ({len(st.data['variants'])} variant(s), holdout "
                         f"from {holdout_start}).\nNext: factor_strategy(action='in_sample', name='{st.data['name']}').")
@@ -146,6 +151,22 @@ def make_tools(home, settings=None) -> list:
                 return ("In-sample runs (to " + st.in_sample_end + "):\n" + "\n".join(rows) +
                         f"\nRecord: {out}\nNext: compare the variants (factor_strategy(action='report', ...) shows the table), "
                         "choose ONE, then factor_strategy(action='holdout', variant=...). The holdout runs once.")
+            if action == "walk_forward":
+                from sophie_code.quant.walkforward import walk_forward
+
+                def walk(spec, g, tr, te):
+                    return walk_forward(home, spec, g, tr, te, objective=objective, project=project)
+
+                res = st.run_walk_forward(walk, train_years, test_years, variant or None)
+                out = fs.write_record(st, home, store)
+                rows = [f"- train {w['train']} -> test {w['test']}: best {w['best_params']}, IS Sharpe "
+                        f"{fs._fmt(w['is_sharpe'], '{:.2f}')}, OOS Sharpe {fs._fmt(w['oos_sharpe'], '{:.2f}')}" for w in res["windows"]]
+                o = res["oos"]
+                return ("Walk-forward (before the holdout):\n" + "\n".join(rows) +
+                        f"\nStitched out of sample: total {fs._fmt(o.get('total_return'), '{:.1%}')}, vol "
+                        f"{fs._fmt(o.get('ann_vol'), '{:.1%}')}; {res['stable']['distinct_winners']} distinct winner(s) in "
+                        f"{res['stable']['windows']} windows.\nRecord: {out}\nNext: pick ONE variant (and settings) for the "
+                        "holdout; a choice that changes every window is not a stable one.")
             if action == "holdout":
                 if not variant:
                     return "Error: name the variant to hold out (one, chosen from the in-sample results)"
@@ -158,7 +179,7 @@ def make_tools(home, settings=None) -> list:
             if action == "report":
                 out = fs.write_record(st, home, store)
                 return out.read_text(encoding="utf-8")[:6000]
-            return "Error: action is one of list, create, in_sample, holdout, report"
+            return "Error: action is one of list, create, in_sample, walk_forward, holdout, report"
         except (fs.StudyError, ValueError, KeyError) as exc:
             return f"Error: {exc}"
         except RuntimeError as exc:

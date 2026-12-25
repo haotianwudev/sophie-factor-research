@@ -102,12 +102,15 @@ def _worker_module(monkeypatch, close, signal):
     spec = importlib.util.spec_from_file_location("ls_worker_main", WORKER_MAIN)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    eligible = pd.DataFrame(True, index=close.index, columns=close.columns)
-    eligible["SPY"] = False
+    member = pd.DataFrame(True, index=close.index, columns=close.columns)
     close = close.assign(SPY=100 * (1 + close.pct_change().mean(axis=1).fillna(0)).cumprod())  # equal weight
-    ranked = {"mom_12_1": lsmath.clip_rank(signal.reindex(columns=close.columns).where(eligible))}
-    bench = close["SPY"].pct_change()
-    monkeypatch.setattr(mod, "load", lambda job: (close, ranked, {"mom_12_1": 1}, eligible, bench))
+    member["SPY"] = False
+    sector = pd.DataFrame({c: float(i % 4 + 1) for i, c in enumerate(close.columns)}, index=close.index)
+    data = {"close": close, "bench": close["SPY"].pct_change(), "member": member,
+            "factors": {"mom_12_1": signal.reindex(columns=close.columns)},
+            "filters": {"min_price": close.copy(), "min_dollar_vol": close * 1e6, "min_history": close * 0 + 300},
+            "sector": sector}
+    monkeypatch.setattr(mod, "load", lambda job: data)
     return mod
 
 
@@ -115,7 +118,7 @@ def test_worker_backtest_and_report_outputs(tmp_path, monkeypatch):
     close, signal = _market(n_days=400, skill=0.003)
     mod = _worker_module(monkeypatch, close, signal)
     job = {"factors": ["mom_12_1"], "benchmark": "SPY", "market": "sp500", "start": "2020-01-01", "end": "2021-07-01",
-           "rebalance": "M", "lag": 1, "quantile": 0.2, "cost_bps": 5, "borrow_bps": 50}
+           "rebalance": "M", "lag": 1, "quantile": 0.2, "cost_bps": 5, "borrow_bps": 50, "oos_start": "2021-01-01"}
     mod.run_backtest(job, tmp_path)
     res = json.loads((tmp_path / "result.json").read_text())
     m = res["metrics"]
@@ -124,6 +127,14 @@ def test_worker_backtest_and_report_outputs(tmp_path, monkeypatch):
     daily = pd.read_csv(tmp_path / "report.csv", index_col=0)
     assert {"equity", "ls_ret", "long_ret", "short_ret", "cost", "borrow", "bench"} <= set(daily.columns)
     assert any("dollar-neutral" in n for n in res["notes"])
+    assert m["eligible_avg"] == pytest.approx(50) and set(m["filter_excluded_avg"]) == {"min_price", "min_dollar_vol", "min_history", "has_sector"}
+    assert [c["check"] for c in m["gate"]["checks"]][1] == "oos_sharpe > 0.5" and m["model"] == "composite"
+    # the same, sector-neutral and with a filter that removes half the stocks (price under 100 at the start)
+    mod.run_backtest({**job, "sector_neutral": True, "neutralize": "sector", "filters": {"min_price": 100.0}}, tmp_path)
+    m2 = json.loads((tmp_path / "result.json").read_text())["metrics"]
+    assert m2["eligible_avg"] < 50 and m2["filter_excluded_avg"]["min_price"] > 0 and m2["sector_neutral"]
+    per = pd.read_csv(tmp_path / "periods.csv")
+    assert (per["net"].abs() < 1e-9).all()  # dollar-neutral
     mod.run_report({**job, "horizons": [1, 21]}, tmp_path)
     rep = json.loads((tmp_path / "report.json").read_text())
     assert set(rep["factors"]) == {"mom_12_1", "composite"} and rep["factors"]["mom_12_1"]["ic_mean"] > 0.3
@@ -157,3 +168,113 @@ def test_check_params(tmp_path):
 def test_every_factor_has_what_the_engine_needs():
     for name, f in FACTORS.items():
         assert f["sign"] in (1, -1) and f["expr"] and f["needs"] and f["about"], name
+
+
+def test_quantile_weights_sector_neutral_and_simulate_any_weights():
+    score = pd.Series(np.arange(12, dtype=float), index=[f"S{i}" for i in range(12)])
+    w = lsmath.quantile_weights(score, 0.25)
+    assert w.sum() == pytest.approx(0) and w.abs().sum() == pytest.approx(2) and w["S11"] > 0 and w["S0"] < 0
+    sector = pd.Series([1] * 6 + [2] * 6, index=score.index)  # sector 2 has every high score
+    ws = lsmath.quantile_weights(score, 0.34, sector)
+    assert ws[sector[ws.index] == 1].sum() == pytest.approx(0) and ws[sector[ws.index] == 2].sum() == pytest.approx(0)
+    close, _ = _market(n_stocks=4, n_days=60, skill=0.0)
+    flat = pd.DataFrame(100.0, index=close.index, columns=close.columns)
+    windows = lsmath.trade_windows(flat.index, lsmath.rebalance_dates(flat.index), 1)
+    fixed = pd.Series({"S00": 0.5, "S01": 0.5, "S02": -0.5, "S03": -0.5})
+    daily, per = lsmath.simulate(flat, windows, lambda t, d0, prev: fixed, cost_bps=10, borrow_bps=0)
+    assert per["turnover"].iloc[0] == pytest.approx(2.0) and per["turnover"].iloc[1:].max() == pytest.approx(0.0)
+    assert daily["equity"].iloc[-1] == pytest.approx(1_000_000 * (1 - 2.0 * 10 / 1e4))  # one build cost, flat prices
+
+
+def test_sector_demean_and_ic_weighted_use_only_the_past():
+    ranked = pd.DataFrame({"A": [0.4, 0.1], "B": [0.2, 0.3], "C": [-0.3, -0.2]}, index=pd.to_datetime(["2020-01-31", "2020-02-28"]))
+    sector = pd.DataFrame({"A": [1, 1], "B": [1, 1], "C": [2, 2]}, index=ranked.index)
+    d = lsmath.sector_demean(ranked, sector)
+    assert d.loc["2020-01-31", "A"] == pytest.approx(0.1) and d.loc["2020-01-31", "C"] == pytest.approx(0.0)
+    close, signal = _market(n_days=500, skill=0.004)
+    noise = pd.DataFrame(np.random.default_rng(3).normal(size=close.shape), index=close.index, columns=close.columns)
+    windows = lsmath.trade_windows(close.index, lsmath.rebalance_dates(close.index), 1)
+    dates = [t for t, _, _ in windows]
+    ranked = {"good": lsmath.clip_rank(signal.loc[dates]), "noise": lsmath.clip_rank(noise.loc[dates])}
+    fwd = lsmath.window_returns(close, windows)
+    score, wts = lsmath.ic_weighted(ranked, {"good": 1, "noise": 1}, fwd, windows, lookback=36, min_periods=6)
+    assert wts.iloc[0]["good"] == pytest.approx(0.5)  # nothing finished yet: equal weights
+    assert wts.iloc[-1]["good"] > 0.8  # later the real factor carries the score
+    # weights at date t use only windows that ended by t: changing the last window's returns leaves them alone
+    fwd2 = fwd.copy()
+    fwd2.iloc[-1] = -fwd2.iloc[-1]
+    _, wts2 = lsmath.ic_weighted(ranked, {"good": 1, "noise": 1}, fwd2, windows, lookback=36, min_periods=6)
+    pd.testing.assert_frame_equal(wts, wts2)
+
+
+def test_gate():
+    idx = pd.bdate_range("2018-01-01", periods=1300)  # over 3 years after the 2019 oos_start
+    rng = np.random.default_rng(0)
+    bench = pd.Series(rng.normal(0, 0.01, len(idx)), index=idx)
+    good = pd.Series(rng.normal(0.001, 0.005, len(idx)), index=idx)
+    g = lsmath.gate({"ic_t": 3.0}, good, bench, "2019-01-01")
+    assert g["pass"] and all(c["pass"] for c in g["checks"])
+    g2 = lsmath.gate({"ic_t": 3.0}, good + 0.8 * bench, bench, "2019-01-01")
+    assert not g2["pass"] and not next(c for c in g2["checks"] if c["check"].startswith("oos_abs_beta"))["pass"]
+    assert not lsmath.gate({"ic_t": 3.0}, good, bench, None)["pass"]
+
+
+def test_check_params_for_step_5(tmp_path):
+    root = _qlib_root(tmp_path, fields=("close", "factor", "volume"))  # no sector field
+    errors, warns = ls_engine.check_params({"model": "nn", "builder": "magic", "neutralize": "industry",
+                                            "filters": {"min_mcap": 1}, "optimizer": {"leverage": 3}},
+                                           root, "2020-01-01", "2021-01-01")
+    text = " ".join(errors)
+    for bit in ("model must be", "builder must be", "neutralize must be", "unknown filters", "unknown optimizer", "lacks fields ['sector']"):
+        assert bit in text, bit
+    assert any("no oos_start" in w for w in warns)
+    errors, _ = ls_engine.check_params({"model": "lgbm", "filters": {"has_sector": False}}, root, "2018-01-01", "2021-01-01")
+    assert any("train_years" in e for e in errors)
+    ok, _ = ls_engine.check_params({"filters": {"has_sector": False}}, root, "2018-01-01", "2021-01-01", oos_start="2020-01-01")
+    assert ok == []
+
+
+def test_lgbm_walk_forward_scores_only_after_training():
+    pytest.importorskip("lightgbm")
+    from sophie_factor_research.ls.worker import models
+
+    close, signal = _market(n_days=2000, skill=0.004)
+    windows = lsmath.trade_windows(close.index, lsmath.rebalance_dates(close.index), 1)
+    dates = [t for t, _, _ in windows]
+    feats = {"good": lsmath.clip_rank(signal.loc[dates])}
+    fwd = lsmath.window_returns(close, windows)
+    score, imp, fits = models.lgbm_walk_forward(feats, fwd, windows, train_years=3)
+    first_test = fits[0]["test_year"]
+    assert score[score.index.year < first_test].isna().all().all() and score[score.index.year >= first_test].notna().any().any()
+    assert all(f["train_to"] < f"{f['test_year']}-01-01" for f in fits) and imp["good"] == pytest.approx(1.0)
+    assert lsmath.rank_ic(score, fwd).dropna().mean() > 0.3
+
+
+def test_optimizer_respects_its_limits():
+    pytest.importorskip("cvxpy")
+    from sophie_factor_research.ls.worker import optimizer
+
+    rng = np.random.default_rng(0)
+    n = 60
+    names = [f"S{i:02d}" for i in range(n)]
+    rets = pd.DataFrame(rng.normal(0, 0.01, (260, n)), columns=names)
+    bench = pd.Series(rets.mean(axis=1))
+    alpha = pd.Series(np.linspace(-1, 1, n), index=names)
+    sector = pd.Series([i % 3 for i in range(n)], index=names, dtype=float)
+    w, rep = optimizer.optimize(alpha, rets, bench, sector, None, {"max_weight": 0.05, "max_sector": 0.05})
+    assert rep["status"].startswith("optimal") and abs(w.sum()) < 1e-4 and w.abs().sum() <= 2.0 + 1e-4
+    assert w.abs().max() <= 0.05 + 1e-4 and rep["max_sector_net"] <= 0.05 + 1e-4 and abs(rep["beta"]) <= 0.05 + 1e-4
+    assert w[alpha.index[-1]] > 0 and w[alpha.index[0]] < 0
+
+
+def test_gate_uses_sophies_oos_sharpe():
+    idx = pd.bdate_range("2018-01-01", periods=1300)
+    rng = np.random.default_rng(1)
+    rets = pd.Series(rng.normal(0.0008, 0.006, len(idx)), index=idx)
+    equity = 1e6 * (1 + rets).cumprod()
+    g = lsmath.gate({"ic_t": 3.0}, rets, None, "2019-01-01")
+    from sophie_code.quant.runner import split_metrics
+
+    ls_engine.rescore_gate(g, equity, "2019-01-01")
+    oos = split_metrics(equity, None, "2019-01-01")[1]
+    assert next(c for c in g["checks"] if c["metric"] == "oos_sharpe")["value"] == pytest.approx(oos["sharpe"])

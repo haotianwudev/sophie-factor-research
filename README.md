@@ -35,7 +35,7 @@ wiki page about this plugin is kept current, tests never touch the network, comm
 |---|---|---|
 | 1 Data and cleaning | `panel` | built (0.1.0) |
 | 2 Factors and model, 3 filter, 4 portfolio, 5 backtest | `ls` (the `qlib_ls` engine, `factor_report`) | first version (0.2.0): registry factors, equal-weight composite, membership filter, quantile dollar-neutral, costs and borrow |
-| 2-5 more: LightGBM walk-forward, liquidity / price filters, sector neutralization, the cvxpy optimizer, the pass gate | `ls` | to do (plan step 5) |
+| 2-5 more: LightGBM walk-forward, IC-weighted composite, liquidity / price / history / sector filters, sector neutralization, the cvxpy optimizer, the pass gate; walk-forward tuning of a strategy | `ls`, `strategy` | built (0.5.0) |
 | The strategy record (`STRATEGY.md`) and the viewer's Factors tab | `strategy`, `viewer` | built (0.3.0) |
 | 6 Paper trading | | to do |
 
@@ -70,8 +70,12 @@ through the `sophie_code.quant_engines` entry point and runs out of process in q
 
 ```
 ls/worker/factors.py   FACTORS: name -> qlib expression, sign (higher = better), fields needed, what it captures
-ls/worker/lsmath.py    pandas/numpy only: clip + rank per day, composite, rebalance windows, rank IC, quintiles,
-                       rank stability, factor correlation, the long/short simulation
+ls/worker/filters.py   FILTERS: name -> qlib expression, comparison, default threshold, fields needed (layer 3)
+ls/worker/lsmath.py    pandas/numpy only: clip + rank, sector demeaning, composite, IC-weighted composite, rebalance
+                       windows, rank IC, quintiles, rank stability, factor correlation, quantile weights (optionally
+                       sector-neutral), the weights-based simulation, the pass gate
+ls/worker/models.py    LightGBM retrained year by year on the years before (labels overlapping the test year purged)
+ls/worker/optimizer.py cvxpy: score vs annual variance and turnover; dollar-neutral, gross, per-name, beta, sector limits
 ls/worker/main.py      runs in qlib's environment: loads the factors and prices with qlib, then lsmath
 ls/engine.py           SOPHIE's side: spec checks (factors exist, the folder has their fields), the guide, results
 ls/report.py           factor reports, cached under SOPHIE_HOME/quant/factor_reports/<id>/

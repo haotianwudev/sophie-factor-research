@@ -1,5 +1,38 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.5.0: models, filters, neutralization, the optimizer, the pass gate (plan step 5)
+
+**What changed**
+- Layer 3, `ls/worker/filters.py`: `FILTERS` (min_price $5 raw, min_dollar_vol $20M over 20 days, min_history 252
+  days, has_sector), on by default, each overridable or off; each filter's mean exclusions per rebalance reported.
+- Layer 2: `neutralize: "sector"` (ranks demeaned within sector); models `composite`, `ic_weighted` (trailing mean
+  rank IC of finished windows only; equal weights until 12 are done) and `lgbm` (`ls/worker/models.py`: LightGBM
+  retrained each year on the `train_years` before it, labels overlapping the test year purged; no score before the
+  first training window). Ranks are now computed on signal dates only (fast).
+- Layer 4: `quantile_weights` (optionally `sector_neutral`), and `builder: "optimizer"` (`ls/worker/optimizer.py`,
+  cvxpy/CLARABEL): z-scored score minus risk aversion x annual variance (sample covariance shrunk halfway to the
+  diagonal) minus a turnover penalty; sum w = 0, gross <= 2, |w| <= 2%, |beta| <= 0.05, each sector's net <= 5%;
+  falls back to quantile weights when a solve fails; reports solves, fallbacks and how often each limit binds.
+- Layer 5: one weights-based simulation for every builder; the pass gate (rank IC t > 2, OOS Sharpe > 0.5, OOS
+  |beta| < 0.2, >= 3 OOS years), its OOS Sharpe re-scored with SOPHIE's own split so it matches the record.
+- `factor_strategy` gains `walk_forward` (a grid, the core's `quant/walkforward.py`) and `grid` at create. The record
+  and the Factors tab show the model, filters and exclusions, the optimizer, the walk-forward windows and the gate.
+- Engine version 3 (filters on by default change results).
+
+**Verified**
+- 23 offline tests (+ the LightGBM checks run as a script in qlib's environment: no score before training, purged
+  windows, IC 0.74 on a synthetic signal).
+- Real data, 2006-2026: composite sector-neutral 29 s, ic_weighted 22 s, lgbm 38 s, optimizer 129 s (251 solves, 2
+  fallbacks, beta -0.04); about 328 eligible stocks per rebalance (has_sector removes ~47 former members).
+- **End to end through SOPHIE**: `price-ml` (composite vs ic_weighted vs lgbm, sector-neutral), in-sample + factor
+  report, walk-forward on the composite (5 windows, winners not stable), one holdout (composite): REJECTED (OOS
+  CAGR -5.7%, Sharpe -0.48); her summary matched the record. Found: the gate's OOS Sharpe (-0.37, the worker's own
+  estimate) differed from the record's (-0.48): fixed by `rescore_gate`.
+
+**Next**
+- The EDGAR pass (SEC_USER_AGENT is set) -> rebuild sp500_qlib with the fundamentals -> fundamental factor report
+  and a value + quality strategy. Then plan step 6 (NotebookLM) and 7 (paper trading).
+
 ## 2026-12-24 — 0.4.0: on SOPHIE's plugin kit (sophie-code 0.28.0, PLUGIN_API 1)
 
 - `plugin.py`: `require_api(1, ...)`, `needs("duckdb")` instead of an import guard; the plugin's name is `factor`

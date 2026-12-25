@@ -2,12 +2,14 @@
 
     <qlib python> -I main.py <job.json>
 
-It imports qlib, pandas, numpy and its two sibling modules (factors, lsmath), nothing from SOPHIE or this
-package (neither is installed in qlib's environment). `-I` drops the script's folder from sys.path, so it is put
-back explicitly.
+It imports qlib, pandas, numpy and its sibling modules (factors, filters, lsmath; models and optimizer when the job
+asks for them), nothing from SOPHIE or this package (neither is installed in qlib's environment). `-I` drops the
+script's folder from sys.path, so it is put back explicitly.
 
 job.json (written by sophie_factor_research.ls.engine):
-    mode ("backtest" | "report"), provider_uri, market, benchmark, start, end, factors [names],
+    mode ("backtest" | "report"), provider_uri, market, benchmark, start, end, oos_start, factors [names],
+    filters {name: threshold | false}, neutralize ("none" | "sector"), model ("composite" | "ic_weighted" | "lgbm"),
+    train_years, ic_lookback, builder ("quantile" | "optimizer"), sector_neutral, optimizer {...},
     rebalance (M | W), lag, quantile, cost_bps, borrow_bps, horizons [days, report mode], workdir
 
 backtest writes: report.csv (daily equity and legs), periods.csv (per rebalance), ic.csv, quantiles.csv,
@@ -27,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+import filters as flt  # noqa: E402
 import lsmath  # noqa: E402
 from factors import FACTORS  # noqa: E402
 
@@ -39,83 +42,195 @@ def _wide(df: pd.DataFrame, col: str) -> pd.DataFrame:
     return w.sort_index()
 
 
-def load(job: dict):
-    """(close, ranked factors {name: wide}, signs, eligible mask, benchmark returns) from qlib."""
+def _needs_sector(job: dict) -> bool:
+    return (job.get("neutralize") == "sector" or bool(job.get("sector_neutral")) or job.get("builder") == "optimizer"
+            or "has_sector" in flt.resolve(job.get("filters")))
+
+
+def load(job: dict) -> dict:
+    """Everything the layers need, from qlib: daily close, the factors and filter values, sectors, membership,
+    the benchmark's daily returns."""
     import qlib
     from qlib.constant import REG_US
     from qlib.data import D
 
     qlib.init(provider_uri=job["provider_uri"], region=REG_US, kernels=int(job.get("kernels") or 1))
     names = list(job["factors"])
-    fields = ["$close"] + [FACTORS[n]["expr"] for n in names]
-    labels = ["close"] + names
+    active = flt.resolve(job.get("filters"))
+    fields, labels = ["$close"], ["close"]
+    fields += [FACTORS[n]["expr"] for n in names]
+    labels += [f"f:{n}" for n in names]
+    fields += [flt.FILTERS[n]["expr"] for n in active if flt.FILTERS[n]["op"] != "notna"]
+    labels += [f"x:{n}" for n in active if flt.FILTERS[n]["op"] != "notna"]
+    if _needs_sector(job):
+        fields.append("$sector")
+        labels.append("sector")
     raw = D.features(D.instruments("all"), fields, start_time=job["start"], end_time=job["end"])
     raw.columns = labels
     close = _wide(raw, "close")
     bench_sym = job["benchmark"]
     bench = close[bench_sym].pct_change(fill_method=None) if bench_sym in close.columns else None
     spans = D.list_instruments(D.instruments(job["market"]), start_time=job["start"], end_time=job["end"])
-    eligible = pd.DataFrame(False, index=close.index, columns=close.columns)
+    member = pd.DataFrame(False, index=close.index, columns=close.columns)
     for sym, periods in spans.items():
-        if sym not in eligible.columns:
+        if sym not in member.columns:
             continue
         for a, b in periods:
-            eligible.loc[(eligible.index >= pd.Timestamp(a)) & (eligible.index <= pd.Timestamp(b)), sym] = True
-    if bench_sym in eligible.columns:
-        eligible[bench_sym] = False
-    ranked = {n: lsmath.clip_rank(_wide(raw, n).where(eligible)) for n in names}
-    signs = {n: int(FACTORS[n]["sign"]) for n in names}
-    return close, ranked, signs, eligible, bench
+            member.loc[(member.index >= pd.Timestamp(a)) & (member.index <= pd.Timestamp(b)), sym] = True
+    if bench_sym in member.columns:
+        member[bench_sym] = False
+    return {"close": close, "bench": bench, "member": member,
+            "factors": {n: _wide(raw, f"f:{n}") for n in names},
+            "filters": {n: _wide(raw, f"x:{n}") for n in active if flt.FILTERS[n]["op"] != "notna"},
+            "sector": _wide(raw, "sector") if "sector" in raw.columns else None}
+
+
+def universe(job: dict, data: dict, dates) -> tuple[pd.DataFrame, dict]:
+    """Layer 3: members on each signal date that pass every active filter, and the mean number each filter
+    excluded per date (counted among members, each filter on its own)."""
+    member = data["member"].loc[dates]
+    eligible = member.copy()
+    excluded = {}
+    for name, threshold in flt.resolve(job.get("filters")).items():
+        f = flt.FILTERS[name]
+        if f["op"] == "notna":
+            ok = data["sector"].loc[dates].reindex(columns=member.columns).notna() if data["sector"] is not None else member & False
+        else:
+            v = data["filters"][name].loc[dates].reindex(columns=member.columns)
+            ok = v >= float(threshold)
+        excluded[name] = float((member & ~ok).sum(axis=1).mean())
+        eligible &= ok
+    return eligible, excluded
+
+
+def signals(job: dict, data: dict, windows: list[tuple]) -> dict:
+    """Layers 2-3 on the signal dates: the eligible universe, each factor's ranks (sector-demeaned if asked), the
+    forward window returns and the model's score."""
+    dates = pd.DatetimeIndex([t for t, _, _ in windows])
+    eligible, excluded = universe(job, data, dates)
+    ranked = {n: lsmath.clip_rank(data["factors"][n].loc[dates].where(eligible)) for n in data["factors"]}
+    if job.get("neutralize") == "sector" and data["sector"] is not None:
+        sector = data["sector"].loc[dates]
+        ranked = {n: lsmath.sector_demean(r, sector) for n, r in ranked.items()}
+    signs = {n: int(FACTORS[n]["sign"]) for n in ranked}
+    fwd = lsmath.window_returns(data["close"], windows)
+    model, extra = job.get("model", "composite"), {}
+    if model == "ic_weighted":
+        score, wts = lsmath.ic_weighted(ranked, signs, fwd, windows, lookback=int(job.get("ic_lookback", 36)))
+        extra["factor_weights_mean"] = {f: float(wts[f].mean()) for f in wts.columns}
+        extra["factor_weights_last"] = {f: float(wts[f].iloc[-1]) for f in wts.columns}
+    elif model == "lgbm":
+        import models
+
+        feats = {n: r * signs[n] for n, r in ranked.items()}
+        score, importance, fits = models.lgbm_walk_forward(feats, fwd, windows, int(job.get("train_years", 5)),
+                                                           int(job.get("seed", 0)))
+        extra["feature_importance"] = importance
+        extra["retrains"] = fits
+    else:
+        score = lsmath.composite(ranked, signs)
+    return {"dates": dates, "eligible": eligible, "excluded": excluded, "ranked": ranked, "signs": signs,
+            "fwd": fwd, "score": score.where(eligible), "model_extra": extra}
 
 
 def run_backtest(job: dict, out: Path) -> None:
-    close, ranked, signs, eligible, bench = load(job)
+    data = load(job)
+    close, bench = data["close"], data["bench"]
     freq, lag = job.get("rebalance", "M"), int(job.get("lag", 1))
-    score = lsmath.composite(ranked, signs)
-    rebal = lsmath.rebalance_dates(close.index, freq)
-    windows = lsmath.trade_windows(close.index, rebal, lag)
-    daily, periods = lsmath.long_short(close, score, eligible, windows, quantile=float(job.get("quantile", 0.2)),
-                                       cost_bps=float(job.get("cost_bps", 5)), borrow_bps=float(job.get("borrow_bps", 50)),
-                                       capital=float(job.get("account", 1_000_000)))
+    windows = lsmath.trade_windows(close.index, lsmath.rebalance_dates(close.index, freq), lag)
+    sig = signals(job, data, windows)
+    score, q = sig["score"], float(job.get("quantile", 0.2))
+    sector_t = data["sector"].loc[sig["dates"]] if data["sector"] is not None else None
+    rets = close.pct_change(fill_method=None)
+    opt_reports, fallbacks = [], 0
+
+    if job.get("builder") == "optimizer":
+        import optimizer
+
+        opts = dict(job.get("optimizer") or {})
+        look = int(opts.get("lookback", optimizer.DEFAULTS["lookback"]))
+
+        def build(t, d0, prev):
+            nonlocal fallbacks
+            alpha = score.loc[t].dropna() if t in score.index else pd.Series(dtype=float)
+            if len(alpha) < 20:
+                return None
+            hist = rets.loc[:t].iloc[-look:]
+            w, rep = optimizer.optimize(alpha, hist, bench.loc[hist.index] if bench is not None else None,
+                                        sector_t.loc[t] if sector_t is not None else None, prev, opts)
+            rep["date"] = str(t.date())
+            opt_reports.append(rep)
+            if w is None:
+                fallbacks += 1
+                return lsmath.quantile_weights(alpha, q, sector_t.loc[t] if job.get("sector_neutral") and sector_t is not None else None)
+            return w
+    else:
+        def build(t, d0, prev):
+            if t not in score.index:
+                return None
+            return lsmath.quantile_weights(score.loc[t], q, sector_t.loc[t] if job.get("sector_neutral") and sector_t is not None else None)
+
+    daily, periods = lsmath.simulate(close, windows, build, cost_bps=float(job.get("cost_bps", 5)),
+                                     borrow_bps=float(job.get("borrow_bps", 50)), capital=float(job.get("account", 1_000_000)))
     if daily.empty:
         raise SystemExit("no portfolio could be formed: too few eligible stocks with scores")
     daily["bench"] = bench.reindex(daily.index) if bench is not None else np.nan
     daily.to_csv(out / "report.csv")
     periods.to_csv(out / "periods.csv")
-    fwd = lsmath.window_returns(close, windows)
-    ic = lsmath.rank_ic(score.where(eligible), fwd)
+    ic = lsmath.rank_ic(score, sig["fwd"])
     ic.rename("rank_ic").to_csv(out / "ic.csv")
-    q = lsmath.quantile_returns(score.where(eligible), fwd)
-    q.to_csv(out / "quantiles.csv")
+    qt = lsmath.quantile_returns(score, sig["fwd"])
+    qt.to_csv(out / "quantiles.csv")
     per_year = PER_YEAR.get(freq, 12)
-    factor_ic = {n: lsmath.ic_summary(lsmath.rank_ic((ranked[n] * signs[n]).where(eligible), fwd), per_year)["ic_mean"]
-                 for n in ranked}
+    factor_ic = {n: lsmath.ic_summary(lsmath.rank_ic((sig["ranked"][n] * sig["signs"][n]).where(sig["eligible"]), sig["fwd"]),
+                                      per_year)["ic_mean"] for n in sig["ranked"]}
     m = {**lsmath.ic_summary(ic, per_year)}
     m.update({
         "long_leg_ann": lsmath.annualized(daily["long_ret"]), "short_leg_ann": lsmath.annualized(daily["short_ret"]),
         "bench_ann": lsmath.annualized(daily["bench"]) if bench is not None else None,
         "beta": lsmath.beta(daily["ls_ret"], daily["bench"]) if bench is not None else None,
         "avg_turnover": float(periods["turnover"].iloc[1:].mean()) if len(periods) > 1 else None,
-        "avg_names_per_side": float(periods["n_long"].mean()),
+        "avg_names_per_side": float(periods[["n_long", "n_short"]].mean().mean()),
+        "avg_gross": float(periods["gross"].mean()),
         "cost_drag_ann": float(daily["cost"].sum() / daily["equity"].mean() / (len(daily) / 252)),
         "borrow_drag_ann": float(daily["borrow"].sum() / daily["equity"].mean() / (len(daily) / 252)),
-        "quintile_mean_returns": {c: float(q[c].mean()) for c in q.columns} if len(q) else {},
-        "q5_minus_q1": float((q.iloc[:, -1] - q.iloc[:, 0]).mean()) if len(q) else None,
+        "quintile_mean_returns": {c: float(qt[c].mean()) for c in qt.columns} if len(qt) else {},
+        "q5_minus_q1": float((qt.iloc[:, -1] - qt.iloc[:, 0]).mean()) if len(qt) else None,
         "factor_rank_ic": factor_ic, "rebalances": int(len(periods)),
+        "eligible_avg": float(sig["eligible"].sum(axis=1).mean()), "filter_excluded_avg": sig["excluded"],
+        "model": job.get("model", "composite"), "builder": job.get("builder", "quantile"),
+        "neutralize": job.get("neutralize", "none"), "sector_neutral": bool(job.get("sector_neutral")),
+        **sig["model_extra"],
     })
+    if opt_reports:
+        ok = [r for r in opt_reports if r.get("status", "").startswith("optimal")]
+        m["optimizer"] = {"solves": len(opt_reports), "fallbacks": fallbacks,
+                          "avg_names": float(np.mean([r["names"] for r in ok])) if ok else None,
+                          "binding_share": {b: float(np.mean([b in r.get("binding", []) for r in ok])) if ok else None
+                                            for b in ("gross", "max_weight", "max_beta", "max_sector")}}
+    m["gate"] = lsmath.gate(m, daily["ls_ret"], daily["bench"] if bench is not None else None, job.get("oos_start"))
     warns, notes = [], [
-        f"dollar-neutral quantile long/short: top and bottom {float(job.get('quantile', 0.2)):.0%} by an equal-weight "
-        f"composite of {', '.join(job['factors'])}; rebalance {freq}, trade {lag} day(s) after the signal at the close",
+        f"dollar-neutral long/short: {job.get('builder', 'quantile')} portfolio on a {job.get('model', 'composite')} score of "
+        f"{', '.join(job['factors'])}" + (" (ranks demeaned within sector)" if job.get("neutralize") == "sector" else "")
+        + (" , sector-neutral quantiles" if job.get("sector_neutral") else "")
+        + f"; rebalance {freq}, trade {lag} day(s) after the signal at the close",
+        f"universe: index members passing {', '.join(flt.resolve(job.get('filters'))) or 'no filters'} "
+        f"(about {m['eligible_avg']:.0f} stocks per rebalance)",
         f"costs {job.get('cost_bps', 5)} bp per side traded, borrow {job.get('borrow_bps', 50)} bp a year on shorts",
         "rank IC and quintiles use the same trade-to-trade window the portfolio earns",
         "long_leg_ann / short_leg_ann are each basket's own return: the book earns long minus short, so a short "
         "leg that rises loses money; the spread comes from the long leg beating the short leg",
     ]
+    if job.get("model") == "lgbm":
+        notes.append(f"LightGBM retrained each year on the {job.get('train_years', 5)} years before it (labels that "
+                     f"overlap the test year purged): no score before {sig['model_extra']['retrains'][0]['test_year'] if sig['model_extra'].get('retrains') else '?'}")
     if m["beta"] is not None and abs(m["beta"]) > 0.2:
         warns.append(f"beta to {job['benchmark']} is {m['beta']:.2f}: dollar-neutral is not market-neutral here")
     if m["ic_mean"] is not None and abs(m["ic_mean"]) < 0.02:
-        warns.append(f"mean rank IC {m['ic_mean']:.3f}: the composite's ranking is close to noise")
-    if m["q5_minus_q1"] is not None and m["quintile_mean_returns"]:
+        warns.append(f"mean rank IC {m['ic_mean']:.3f}: the ranking is close to noise")
+    if fallbacks:
+        warns.append(f"the optimizer failed on {fallbacks} of {len(opt_reports)} rebalances (quantile weights used instead)")
+    if m["quintile_mean_returns"]:
         qs = list(m["quintile_mean_returns"].values())
         if not all(a <= b for a, b in zip(qs, qs[1:])):
             notes.append("quintile returns are not monotonic from Q1 to Q5")
@@ -123,38 +238,40 @@ def run_backtest(job: dict, out: Path) -> None:
 
 
 def run_report(job: dict, out: Path) -> None:
-    close, ranked, signs, eligible, _ = load(job)
+    data = load(job)
+    close = data["close"]
     freq, lag = job.get("rebalance", "M"), int(job.get("lag", 1))
     per_year = PER_YEAR.get(freq, 12)
     rebal = lsmath.rebalance_dates(close.index, freq)
-    signed = {n: (ranked[n] * signs[n]) for n in ranked}
-    signed["composite"] = lsmath.composite(ranked, signs).where(eligible)
-    horizons = [int(h) for h in job.get("horizons") or [1, 5, 21, 63]]
-    fwd_h = {h: lsmath.horizon_returns(close, rebal, h, lag) for h in horizons}
     windows = lsmath.trade_windows(close.index, rebal, lag)
-    fwd_w = lsmath.window_returns(close, windows)
+    sig = signals({**job, "model": "composite"}, data, windows)
+    signed = {n: (sig["ranked"][n] * sig["signs"][n]) for n in sig["ranked"]}
+    signed["composite"] = sig["score"]
+    horizons = [int(h) for h in job.get("horizons") or [1, 5, 21, 63]]
+    fwd_h = {h: lsmath.horizon_returns(close, sig["dates"], h, lag) for h in horizons}
     rows = {}
     for n, s in signed.items():
-        ic_w = lsmath.rank_ic(s, fwd_w)
+        ic_w = lsmath.rank_ic(s, sig["fwd"])
         summ = lsmath.ic_summary(ic_w, per_year)
-        q = lsmath.quantile_returns(s, fwd_w)
+        qt = lsmath.quantile_returns(s, sig["fwd"])
         by_year = ic_w.groupby(ic_w.index.year).mean() if len(ic_w) else pd.Series(dtype=float)
         rows[n] = {
             "about": FACTORS[n]["about"] if n in FACTORS else "equal-weight average of the signed factor ranks",
-            "expr": FACTORS[n]["expr"] if n in FACTORS else None, "sign": signs.get(n),
+            "expr": FACTORS[n]["expr"] if n in FACTORS else None, "sign": sig["signs"].get(n),
             **summ,
             "ic_by_horizon": {str(h): lsmath.ic_summary(lsmath.rank_ic(s, fwd_h[h]), per_year)["ic_mean"] for h in horizons},
-            "quintiles": {c: float(q[c].mean()) for c in q.columns} if len(q) else {},
-            "q5_minus_q1": float((q.iloc[:, -1] - q.iloc[:, 0]).mean()) if len(q) else None,
-            "rank_autocorr": lsmath.rank_autocorr(s, list(rebal)),
+            "quintiles": {c: float(qt[c].mean()) for c in qt.columns} if len(qt) else {},
+            "q5_minus_q1": float((qt.iloc[:, -1] - qt.iloc[:, 0]).mean()) if len(qt) else None,
+            "rank_autocorr": lsmath.rank_autocorr(s, list(sig["dates"])),
             "ic_by_year": {str(k): float(v) for k, v in by_year.items()},
-            "coverage": float(s.loc[s.index.isin(rebal)].notna().sum(axis=1).mean()),
+            "coverage": float(s.notna().sum(axis=1).mean()),
         }
-    corr = lsmath.factor_correlation(signed, list(rebal))
+    corr = lsmath.factor_correlation(signed, list(sig["dates"]))
     report = {"factors": rows, "correlation": {a: {b: (None if pd.isna(v) else float(v)) for b, v in r.items()}
                                                for a, r in corr.to_dict().items()},
               "rebalance": freq, "lag": lag, "horizons": horizons, "start": job["start"], "end": job["end"],
-              "periods": int(len(windows)), "market": job["market"]}
+              "periods": int(len(windows)), "market": job["market"], "eligible_avg": float(sig["eligible"].sum(axis=1).mean()),
+              "filters": flt.resolve(job.get("filters")), "neutralize": job.get("neutralize", "none")}
     (out / "report.json").write_text(json.dumps(report, indent=2, default=float))
 
 

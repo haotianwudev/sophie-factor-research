@@ -2,7 +2,7 @@
 
 The plan this repo follows; written in sophie-code (docs/plans/factor-ls.md, now a pointer here).
 
-Status: step 1 (sophie-code v0.25.0), step 2 (0.1.0: the equity panel) and step 3 (0.2.0: the qlib_ls engine, factor reports) and step 4 (0.3.0: the strategy record on SOPHIE's shared study record, the Factors tab) done; EDGAR fundamentals wait for SEC_USER_AGENT; steps 5-7 to do. Written 2026-12-24. This is a proof of concept: every step takes the
+Status: step 1 (sophie-code v0.25.0), step 2 (0.1.0: the equity panel) and step 3 (0.2.0: the qlib_ls engine, factor reports) and step 4 (0.3.0: the strategy record on SOPHIE's shared study record, the Factors tab) and step 5 (0.5.0: models, filters, neutralization, optimizer, pass gate, walk-forward tuning) done; EDGAR fundamentals wait for SEC_USER_AGENT; steps 6-7 to do. Written 2026-12-24. This is a proof of concept: every step takes the
 simplest working choice, but every layer exists end to end, SOPHIE understands every new part, and the user
 can follow every strategy in the viewer and through NotebookLM.
 

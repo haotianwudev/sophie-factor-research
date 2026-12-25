@@ -2,10 +2,11 @@
 `sophie_code.quant_engines` entry point. It runs out of process in qlib's environment (IsolatedEngine, as SOPHIE's
 own `qlib` engine does); the worker (ls/worker/main.py) does the data loading and the math (ls/worker/lsmath.py).
 
-Layers in this version (plan step 3): factors from the registry (ls/worker/factors.py), clipped and ranked per
-day, combined by an equal-weight composite (layer 2); eligibility = point-in-time index membership (layer 3, the
-first filter); a dollar-neutral quantile portfolio (layer 4); a vectorized backtest with costs and borrow
-(layer 5). LightGBM walk-forward, more filters, sector neutralization and the optimizer come in step 5.
+Layers: factors from the registry (ls/worker/factors.py), clipped and ranked on each signal date, optionally
+demeaned within sector, combined by a model: an equal-weight composite, an IC-weighted one (trailing ICs only) or
+LightGBM retrained year by year (layer 2); eligibility = point-in-time index membership and the filters in
+ls/worker/filters.py (layer 3); a quantile portfolio (optionally sector-neutral) or a cvxpy optimizer (layer 4); a
+weights-based backtest with drift, costs and borrow, and a pass-gate checklist (layer 5).
 """
 
 from __future__ import annotations
@@ -17,11 +18,16 @@ from sophie_code.quant.engines import EngineResult
 from sophie_code.quant.engines.isolated import IsolatedEngine
 
 from sophie_factor_research.ls.worker.factors import DEFAULT_FACTORS, FACTORS
+from sophie_factor_research.ls.worker.filters import FILTERS
 
 WORKER = Path(__file__).resolve().parent / "worker" / "main.py"
 KNOWN = {"market", "benchmark", "factors", "rebalance", "lag", "quantile", "cost_bps", "borrow_bps", "account",
-         "kernels", "timeout"}
-VERSION = 1  # bump when a change moves results
+         "kernels", "timeout", "filters", "neutralize", "model", "train_years", "ic_lookback", "seed", "builder",
+         "sector_neutral", "optimizer"}
+MODELS = ("composite", "ic_weighted", "lgbm")
+BUILDERS = ("quantile", "optimizer")
+OPTIMIZER_KEYS = {"risk_aversion", "turnover_penalty", "gross", "max_weight", "max_beta", "max_sector", "lookback", "shrink"}
+VERSION = 3  # bump when a change moves results (2: filters on by default; weights-based simulation; 3: gate on SOPHIE's OOS Sharpe)
 
 GUIDE = """## qlib_ls engine (factor long/short, sophie-factor-research)
 
@@ -29,12 +35,21 @@ Cross-sectional long/short on a qlib folder (role `qlib`), e.g. `sp500_qlib` fro
 layer by layer:
 1. **Factors:** each name in `factors` is a qlib expression from the registry (`factor_report` lists them all),
    clipped at the 1st/99th percentile and ranked across stocks each day, signed so higher = expected better.
-2. **Model:** an equal-weight average of the signed ranks (the composite score). No fitting, so nothing is
-   learned from the test period; choosing factors is still a choice: hold out `oos_start` for that.
-3. **Filter:** only stocks in the point-in-time `market` on the signal date (the benchmark never).
-4. **Portfolio:** long the top `quantile`, short the bottom, equal weight, 1x equity each side (dollar-neutral).
+   `neutralize: "sector"` demeans each factor's ranks within its sector (the bet becomes "best in its sector").
+2. **Model** (`model`): `composite` (default: equal-weight average of the signed ranks, nothing fitted);
+   `ic_weighted` (weights = each factor's trailing mean rank IC over `ic_lookback` (36) finished windows, negative
+   ones 0); `lgbm` (LightGBM retrained each year on the `train_years` (5) years before it, labels overlapping the
+   test year purged; no score before the first full training window, so every traded score is out of sample).
+3. **Filter:** index members on the signal date (the benchmark never) that pass every filter in `filters`:
+   {filters}. Override a threshold (`{{"min_price": 10}}`) or turn one off (`{{"has_sector": false}}`).
+4. **Portfolio** (`builder`): `quantile` (default: long the top `quantile`, short the bottom, equal weight, 1x each
+   side; `sector_neutral: true` takes them within each sector) or `optimizer` (cvxpy: maximize the z-scored score
+   minus risk_aversion x annual variance minus turnover_penalty x turnover, with sum w = 0, gross <= 2, each name
+   <= max_weight 2%, |beta| <= max_beta 0.05, each sector's net <= max_sector 5%; `optimizer: {{...}}` overrides).
 5. **Backtest:** signal at the close of the last trading day of each month (or week); trade `lag` day(s) later
-   at the close; hold with drift; costs per side traded and borrow on the short leg.
+   at the close; hold with drift; costs per side traded and borrow on the short leg. `metrics.gate` is the pass
+   checklist: rank IC t > 2, out-of-sample Sharpe > 0.5, out-of-sample |beta| < 0.2, at least 3 years out of
+   sample (needs `oos_start`); a study's kill criteria still decide.
 
 params:
 - `market` ("sp500"): instrument list; `benchmark` ("SPY"): for beta and context
@@ -74,24 +89,49 @@ class QlibLsEngine(IsolatedEngine):
         return f"qlib_ls-{self.package_version('pyqlib')}/{VERSION}"
 
     def guide(self) -> str:
-        return GUIDE.format(defaults=", ".join(DEFAULT_FACTORS))
+        filt = "; ".join(f"`{n}` {f['op']} {f['default']} ({f['about']})" for n, f in FILTERS.items())
+        return GUIDE.format(defaults=", ".join(DEFAULT_FACTORS), filters=filt)
 
     def check(self, spec, ds) -> tuple[list[str], list[str]]:
-        return check_params(spec.params, Path(ds.path), spec.start, spec.end, self.available())
+        return check_params(spec.params, Path(ds.path), spec.start, spec.end, self.available(), oos_start=spec.oos_start)
 
     def run(self, spec, ds, workdir: Path) -> EngineResult:
         import pandas as pd
 
-        job = job_for(spec.params, Path(ds.path), spec.start, spec.end, mode="backtest")
+        job = job_for(spec.params, Path(ds.path), spec.start, spec.end, mode="backtest", oos_start=spec.oos_start)
         self.run_worker(job, workdir, timeout=int(spec.params.get("timeout", 1800)))
         daily = pd.read_csv(workdir / "report.csv", index_col=0, parse_dates=True)
         result = json.loads((workdir / "result.json").read_text())
-        return EngineResult(equity=daily["equity"].astype(float), trades=None, metrics=result.get("metrics", {}),
+        equity = daily["equity"].astype(float)
+        if spec.oos_start and result.get("metrics", {}).get("gate"):
+            rescore_gate(result["metrics"]["gate"], equity, spec.oos_start)
+        return EngineResult(equity=equity, trades=None, metrics=result.get("metrics", {}),
                             notes=result.get("notes", []), warnings=result.get("warnings", []))
 
 
-def job_for(p: dict, root: Path, start, end, mode: str) -> dict:
-    return {"mode": mode, "provider_uri": str(root), "market": p.get("market", "sp500"),
+def rescore_gate(gate: dict, equity, oos_start: str) -> dict:
+    """The gate's out-of-sample Sharpe from SOPHIE's own split (runner.split_metrics), so it is the same number the
+    record and the kill criteria show; the worker's simple estimate is replaced, and the verdict recomputed."""
+    from sophie_code.quant.runner import split_metrics
+
+    _, oos = split_metrics(equity, None, oos_start)
+    ops = {">": lambda a, b: a > b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b}
+    for c in gate.get("checks", []):
+        if c.get("metric") == "oos_sharpe":
+            c["value"] = oos.get("sharpe")
+        if "op" in c:
+            c["pass"] = c["value"] is not None and ops[c["op"]](c["value"], c["target"])
+    gate["pass"] = all(c["pass"] for c in gate.get("checks", []))
+    return gate
+
+
+def job_for(p: dict, root: Path, start, end, mode: str, oos_start=None) -> dict:
+    return {"mode": mode, "provider_uri": str(root), "market": p.get("market", "sp500"), "oos_start": oos_start,
+            "filters": p.get("filters") or {}, "neutralize": p.get("neutralize", "none"),
+            "model": p.get("model", "composite"), "train_years": int(p.get("train_years", 5)),
+            "ic_lookback": int(p.get("ic_lookback", 36)), "seed": int(p.get("seed", 0)),
+            "builder": p.get("builder", "quantile"), "sector_neutral": bool(p.get("sector_neutral", False)),
+            "optimizer": p.get("optimizer") or {},
             "benchmark": p.get("benchmark", "SPY"), "start": start, "end": end,
             "factors": list(p.get("factors") or DEFAULT_FACTORS), "rebalance": p.get("rebalance", "M"),
             "lag": int(p.get("lag", 1)), "quantile": float(p.get("quantile", 0.2)),
@@ -100,7 +140,8 @@ def job_for(p: dict, root: Path, start, end, mode: str) -> dict:
             "horizons": p.get("horizons")}
 
 
-def check_params(p: dict, root: Path, start, end, available=(True, ""), report: bool = False) -> tuple[list[str], list[str]]:
+def check_params(p: dict, root: Path, start, end, available=(True, ""), report: bool = False,
+                 oos_start=None) -> tuple[list[str], list[str]]:
     """Errors and warnings for a qlib_ls spec (or a factor report) against a qlib folder."""
     errors, warns = [], []
     ok, why = available
@@ -133,6 +174,36 @@ def check_params(p: dict, root: Path, start, end, available=(True, ""), report: 
     q = float(p.get("quantile", 0.2))
     if not 0 < q <= 0.5:
         errors.append("quantile must be in (0, 0.5]")
+    if p.get("model", "composite") not in MODELS:
+        errors.append(f"model must be one of {MODELS}")
+    if p.get("builder", "quantile") not in BUILDERS:
+        errors.append(f"builder must be one of {BUILDERS}")
+    if p.get("neutralize", "none") not in ("none", "sector"):
+        errors.append('neutralize must be "none" or "sector"')
+    bad_f = sorted(set(p.get("filters") or {}) - set(FILTERS))
+    if bad_f:
+        errors.append(f"unknown filters {bad_f}; filters: {', '.join(FILTERS)}")
+    bad_o = sorted(set(p.get("optimizer") or {}) - OPTIMIZER_KEYS)
+    if bad_o:
+        errors.append(f"unknown optimizer settings {bad_o}; settings: {', '.join(sorted(OPTIMIZER_KEYS))}")
+    from sophie_factor_research.ls.worker.filters import resolve
+
+    wants_sector = (p.get("neutralize") == "sector" or p.get("sector_neutral") or p.get("builder") == "optimizer"
+                    or "has_sector" in resolve(p.get("filters")))
+    if have is not None:
+        missing = {f for n in resolve(p.get("filters")) for f in FILTERS[n]["needs"]} - have
+        if wants_sector and "sector" not in have:
+            missing.add("sector")
+        if missing:
+            errors.append(f"{root.name} lacks fields {sorted(missing)} that the filters / sector options need "
+                          "(turn the filter off, or rebuild the qlib folder from the equity panel)")
+    if p.get("model") == "lgbm" and start and end and int(str(end)[:4]) - int(str(start)[:4]) <= int(p.get("train_years", 5)):
+        errors.append(f"model lgbm needs more than train_years ({p.get('train_years', 5)}) years between start and end")
+    if p.get("model") == "lgbm" and oos_start and start and int(str(oos_start)[:4]) - int(str(start)[:4]) < int(p.get("train_years", 5)):
+        warns.append("lgbm: the first training window reaches past oos_start; its scores are out of sample anyway "
+                     "(walk-forward), but the in-sample stretch has no trades")
+    if not report and not oos_start:
+        warns.append("no oos_start: the pass gate's out-of-sample checks cannot pass")
     if int(p.get("lag", 1)) < 1:
         errors.append("lag must be at least 1 (trading at the signal's own close is look-ahead)")
     if not start or not end:

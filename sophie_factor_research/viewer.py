@@ -217,8 +217,9 @@ function layerValue(key) {
     case "data": return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
     case "factors": { const f = (st.base.params || {}).factors || []; const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
       return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"]; }
-    case "model": return RUN ? ["IC " + num(m.ic_mean), "t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
-    case "filter": return [(st.base.params || {}).market || "sp500", "point-in-time members", "ok"];
+    case "model": return RUN ? ["IC " + num(m.ic_mean), (m.model || "composite") + " · t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
+    case "filter": return RUN && m.eligible_avg != null ? [Math.round(m.eligible_avg) + " eligible", "per rebalance, after filters", "ok"]
+      : [(st.base.params || {}).market || "sp500", "point-in-time members", "ok"];
     case "portfolio": return RUN ? [Math.round(m.avg_names_per_side || 0) + " per side", "turnover " + num(m.avg_turnover, 2), "ok"] : ["-", "not run", "off"];
     case "backtest": { const oos = (st.runs.holdout || {}).out_of_sample;
       return oos ? ["OOS CAGR " + pct(oos.cagr), "Sharpe " + num(oos.sharpe, 2), st.status === "accepted" ? "ok" : "warn"]
@@ -252,16 +253,24 @@ function layerPanel(key) {
       const byYear = {}; RUN.ic.forEach(([d, v]) => { if (v != null) (byYear[d.slice(0, 4)] ||= []).push(v); });
       body = `<div class="kpis">` + [["mean rank IC", num(m.ic_mean)], ["IC t-stat", num(m.ic_t, 2)], ["IC > 0", pct(m.ic_hit, 0)], ["IC IR (annual)", num(m.ic_ir, 2)]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
         `<div class="label" style="margin-top:14px">Composite rank IC by year (${esc(RUN.label)})</div>` + bars(Object.entries(byYear).map(([y, v]) => [y, v.reduce((a, b) => a + b, 0) / v.length]), {fmt: v => num(v, 2)}) +
-        `<div class="label" style="margin-top:14px">Each factor's rank IC inside the composite</div>` + bars(Object.entries(m.factor_rank_ic || {}), {fmt: v => num(v)});
+        `<div class="label" style="margin-top:14px">Each factor's rank IC inside the model's universe</div>` + bars(Object.entries(m.factor_rank_ic || {}), {fmt: v => num(v)}) +
+        (m.feature_importance ? `<div class="label" style="margin-top:14px">LightGBM feature importance (gain share, mean over ${(m.retrains || []).length} yearly retrains)</div>` + bars(Object.entries(m.feature_importance), {fmt: v => pct(v, 0)}) : "") +
+        (m.factor_weights_mean ? `<div class="label" style="margin-top:14px">Mean IC weight of each factor (trailing, finished windows only)</div>` + bars(Object.entries(m.factor_weights_mean), {fmt: v => pct(v, 0)}) : "") +
+        `<p class="muted">Model <code>${esc(m.model || "composite")}</code>${m.neutralize === "sector" ? " · ranks demeaned within sector" : ""}.</p>`;
     } else body = `<div class="muted">Not run yet.</div>`;
   } else if (key === "filter") {
     const q = (st.base.params || {}).quantile || 0.2;
-    body = RUN ? `<div class="label">Stocks eligible at each rebalance (names per side ÷ ${q})</div>` +
-      lines([{name: "eligible", color: "var(--accent)", points: RUN.periods.map(p => [p.date, p.n_long == null ? null : p.n_long / q])}], {fmt: v => v.toFixed(0), h: 200})
+    body = RUN ? (m.filter_excluded_avg ? `<div class="kpis">` + [["eligible per rebalance", Math.round(m.eligible_avg)]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+        `<div class="label" style="margin-top:14px">Index members each filter excluded, on average per rebalance (each filter on its own)</div>` +
+        bars(Object.entries(m.filter_excluded_avg), {fmt: v => Math.round(v)}) : "") +
+      `<div class="label" style="margin-top:14px">Names held per side at each rebalance</div>` +
+      lines([{name: "names per side", color: "var(--accent)", points: RUN.periods.map(p => [p.date, p.n_long])}], {fmt: v => v.toFixed(0), h: 200})
       : `<div class="muted">Not run yet.</div>`;
   } else if (key === "portfolio") {
     body = RUN ? `<div class="kpis">` + [["names per side", Math.round(m.avg_names_per_side || 0)], ["turnover / rebalance", num(m.avg_turnover, 2)], ["beta to SPY", num(m.beta, 2)], ["rebalances", m.rebalances]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
       `<div class="label" style="margin-top:14px">Mean return per period by quintile of the score (Q5 = top, held long; Q1 = bottom, held short)</div>` + bars(Object.entries(RUN.quintiles)) +
+      (m.optimizer ? `<div class="label" style="margin-top:14px">Optimizer: ${m.optimizer.solves} solves, ${m.optimizer.fallbacks} fallbacks; share of rebalances each limit was binding</div>` +
+        bars(Object.entries(m.optimizer.binding_share || {}), {fmt: v => pct(v, 0)}) : "") +
       `<div class="label" style="margin-top:14px">Turnover at each rebalance (share of equity, both sides)</div>` +
       lines([{name: "turnover", color: "var(--violet)", points: RUN.periods.map(p => [p.date, p.turnover])}], {fmt: v => v.toFixed(2), h: 180})
       : `<div class="muted">Not run yet.</div>`;
@@ -278,6 +287,8 @@ function layerPanel(key) {
         (oos ? `<div class="label" style="margin-top:14px">Holdout, out of sample from ${esc(st.holdout_start)}</div><div class="kpis">` + [["CAGR", pct(oos.cagr)], ["Sharpe", num(oos.sharpe, 2)], ["PSR", num(oos.psr, 2)], ["max drawdown", pct(oos.max_drawdown)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l}</span></div>`).join("") + `</div>` : "") +
         (v ? `<div class="label" style="margin-top:14px">Kill criteria: ${v.pass ? "<span style='color:var(--green)'>ACCEPTED</span>" : "<span style='color:var(--red)'>REJECTED</span>"}</div><div class="table-wrap"><table><thead><tr><th>criterion</th><th>value</th><th>target</th><th>pass</th></tr></thead><tbody>` +
           v.criteria.map(c => `<tr><td>${esc(c.criterion)}</td><td class="num">${num(c.value)}</td><td class="num">${num(c.target)}</td><td>${c.pass ? "yes" : "no"}</td></tr>`).join("") + `</tbody></table></div>` : "") +
+        (m.gate ? `<div class="label" style="margin-top:14px">Pass gate: ${m.gate.pass ? "<span style='color:var(--green)'>passed</span>" : "<span style='color:var(--red)'>not passed</span>"} (a reading aid; the kill criteria decide)</div><div class="table-wrap"><table><thead><tr><th>check</th><th>value</th><th>pass</th><th>asks</th></tr></thead><tbody>` +
+          m.gate.checks.map(c => `<tr><td>${esc(c.check)}</td><td class="num">${num(c.value)}</td><td>${c.pass ? "yes" : "no"}</td><td style="white-space:normal">${esc(c.about)}</td></tr>`).join("") + `</tbody></table></div>` : "") +
         ((RUN.warnings || []).length ? `<div class="label" style="margin-top:14px">Warnings</div>` + RUN.warnings.map(w => `<div class="err">• ${esc(w)}</div>`).join("") : "");
     } else body = `<div class="muted">Not run yet.</div>`;
   } else body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;

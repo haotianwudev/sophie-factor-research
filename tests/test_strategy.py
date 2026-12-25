@@ -124,3 +124,23 @@ def test_layer_texts_are_shared_and_complete():
     keys = [k for k, _, _ in strategy.LAYERS]
     assert keys == ["data", "factors", "model", "filter", "portfolio", "backtest", "paper"]
     assert all(len(t) > 40 for _, _, t in strategy.LAYERS)
+
+
+def test_walk_forward_action(tmp_path, monkeypatch):
+    tool, calls, store, home_dir = _env(tmp_path, monkeypatch)
+    seen = {}
+
+    def fake_walk(home, spec, grid, tr, te, objective="sharpe", project=None):
+        seen.update(spec=spec, grid=grid, tr=tr, te=te, project=project)
+        return {"windows": [{"train": "2006-2010", "test": "2011-2012", "best_params": {"quantile": 0.1}, "is_sharpe": 0.4,
+                             "oos_sharpe": 0.1, "run_id": "abcabcabcabc"}],
+                "oos": {"trades": 0, "total_return": 0.05, "ann_vol": 0.1}, "stable": {"distinct_winners": 1, "windows": 1}, "oos_trades": None}
+
+    monkeypatch.setattr("sophie_code.quant.walkforward.walk_forward", fake_walk)
+    tool.invoke({"action": "create", "name": "wf-test", "hypothesis": "Reversal is stable across quantiles in large caps.",
+                 "base": BASE, "kill": KILL, "holdout_start": "2020-01-01", "grid": {"quantile": [0.1, 0.2]}})
+    out = tool.invoke({"action": "walk_forward", "name": "wf-test", "train_years": 5, "test_years": 2})
+    assert "train 2006-2010 -> test 2011-2012" in out and "1 distinct winner(s)" in out
+    assert seen["spec"]["end"] == "2019-12-31" and seen["grid"] == {"quantile": [0.1, 0.2]} and seen["project"] == "p1"
+    rec = tool.invoke({"action": "report", "name": "wf-test"})
+    assert "## Walk-forward (variant `base`, before the holdout)" in rec and "| 2006-2010 | 2011-2012 |" in rec

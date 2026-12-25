@@ -31,7 +31,9 @@ LAYERS: list[tuple[str, str, str]] = [
     ("model", "Model", "The factors' signed ranks are averaged with equal weights into one score per stock and "
      "day. Nothing is fitted, so the score learns nothing from the test period; choosing the factors is still a "
      "choice, which is what the holdout guards against."),
-    ("filter", "Filter", "Only stocks in the index on the signal date can be held; the benchmark never is."),
+    ("filter", "Filter", "Only stocks in the index on the signal date can be held (the benchmark never is), and only those "
+     "that pass the filters: a price of at least $5, at least $20M traded a day, a full year of history, a known "
+     "sector. Each filter's exclusions are counted, so you can see what the universe lost."),
     ("portfolio", "Portfolio", "Long the stocks with the top scores, short the bottom ones, equal weight, the same "
      "dollars on each side (dollar-neutral), so the market's move largely cancels out."),
     ("backtest", "Backtest", "The score is read at the close of the last trading day of each month; the portfolio "
@@ -141,10 +143,41 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         for n, r in report["factors"].items():
             lines.append(f"| {n} | {_fmt(r['ic_mean'], '{:.3f}')} | {_fmt(r['ic_t'], '{:.2f}')} | {_fmt(r['ic_hit'], '{:.0%}')} "
                          f"| {_fmt(r['q5_minus_q1'], '{:.2%}')} | {_fmt(r['rank_autocorr'], '{:.2f}')} |")
-    # 4-6 model, filter, portfolio, costs
-    lines += ["", "## Model", LAYER_TEXT["model"], "", "## Filter", LAYER_TEXT["filter"] + f" Market `{p.get('market', 'sp500')}`.",
-              "", "## Portfolio", LAYER_TEXT["portfolio"] + f" Top and bottom {float(p.get('quantile', 0.2)):.0%}.",
-              "", "## Costs and execution", LAYER_TEXT["backtest"] + f" Rebalance {p.get('rebalance', 'M')}, lag {p.get('lag', 1)} "
+    # 4-6 model, filter, portfolio, costs: the base spec's choices, then what the focus run measured
+    from sophie_factor_research.ls.worker.filters import FILTERS, resolve
+
+    focus = hold_run or next((r for r in runs.values() if r), None)
+    fm = (focus or {}).get("metrics", {})
+    model = p.get("model", "composite")
+    lines += ["", "## Model", LAYER_TEXT["model"], "", f"Model `{model}`" + {
+        "composite": ": the equal-weight average of the signed ranks.",
+        "ic_weighted": f": factors weighted by their trailing mean rank IC over {p.get('ic_lookback', 36)} finished windows.",
+        "lgbm": f": LightGBM retrained each year on the {p.get('train_years', 5)} years before it, overlapping labels purged; "
+                "every traded score is out of sample.",
+    }.get(model, ".") + (" Each factor's ranks are demeaned within sector first." if p.get("neutralize") == "sector" else "")]
+    if fm.get("feature_importance"):
+        lines.append("Feature importance (mean gain share over the retrains): " + ", ".join(
+            f"{k} {v:.0%}" for k, v in sorted(fm["feature_importance"].items(), key=lambda kv: -kv[1])) + ".")
+    if fm.get("factor_weights_mean"):
+        lines.append("Mean IC weights: " + ", ".join(f"{k} {v:.0%}" for k, v in fm["factor_weights_mean"].items()) + ".")
+    active = resolve(p.get("filters"))
+    lines += ["", "## Filter", LAYER_TEXT["filter"] + f" Market `{p.get('market', 'sp500')}`.", ""]
+    lines += [f"- `{n}` {FILTERS[n]['op']} {v}: {FILTERS[n]['about']}" for n, v in active.items()] or ["- no filters"]
+    if fm.get("eligible_avg") is not None:
+        lines.append(f"About {fm['eligible_avg']:.0f} stocks eligible per rebalance; mean excluded by each filter (among "
+                     "index members): " + ", ".join(f"{k} {v:.0f}" for k, v in (fm.get("filter_excluded_avg") or {}).items()) + ".")
+    builder = p.get("builder", "quantile")
+    lines += ["", "## Portfolio", LAYER_TEXT["portfolio"] + (
+        f" Builder `quantile`: top and bottom {float(p.get('quantile', 0.2)):.0%}" + (", within each sector." if p.get("sector_neutral") else ".")
+        if builder == "quantile" else
+        " Builder `optimizer` (cvxpy): the score against annual variance and turnover, dollar-neutral, with limits on "
+        "gross, each name, beta and each sector's net.")]
+    if fm.get("optimizer"):
+        o = fm["optimizer"]
+        lines.append(f"Optimizer: {o['solves']} solves, {o['fallbacks']} fallbacks to quantile weights, about "
+                     f"{_fmt(o.get('avg_names'), '{:.0f}')} names; share of rebalances each limit was binding: " +
+                     ", ".join(f"{k} {_fmt(v, '{:.0%}')}" for k, v in (o.get("binding_share") or {}).items()) + ".")
+    lines += ["", "## Costs and execution", LAYER_TEXT["backtest"] + f" Rebalance {p.get('rebalance', 'M')}, lag {p.get('lag', 1)} "
               f"day(s), {p.get('cost_bps', 5)} bp per side, borrow {p.get('borrow_bps', 50)} bp a year."]
     # 7 results
     lines += ["", f"## Results in-sample (to {st.in_sample_end})"]
@@ -154,6 +187,15 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines.append("Legs are each basket's own annual return: the book earns long minus short.")
     else:
         lines.append("Not run yet.")
+    wf = d["runs"].get("walk_forward")
+    if wf:
+        lines += ["", f"## Walk-forward (variant `{wf.get('variant')}`, before the holdout)", "",
+                  "| train | test | best settings | IS Sharpe | OOS Sharpe | run |", "|---|---|---|---|---|---|"]
+        lines += [f"| {w['train']} | {w['test']} | {w['best_params']} | {_fmt(w['is_sharpe'], '{:.2f}')} | "
+                  f"{_fmt(w['oos_sharpe'], '{:.2f}')} | `{w.get('run_id') or '-'}` |" for w in wf["windows"]]
+        o = wf.get("oos") or {}
+        lines.append(f"\nStitched out of sample: total {_fmt(o.get('total_return'), '{:.1%}')}, vol {_fmt(o.get('ann_vol'), '{:.1%}')}; "
+                     f"{(wf.get('stable') or {}).get('distinct_winners')} distinct winner(s) in {(wf.get('stable') or {}).get('windows')} windows.")
     lines += ["", "## Holdout"]
     if hold_run:
         lines += ["", "Whole period (in-sample and holdout together):", ""] + _table(RESULT_COLS, [(hold["variant"], hold["run_id"], hold_run["metrics"])])
@@ -161,6 +203,11 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines += ["", "| criterion | value | target | pass |", "|---|---|---|---|"]
         lines += [f"| {c['criterion']} | {_fmt(c['value'], '{:.3f}')} | {_fmt(c['target'], '{:.3f}')} | {'yes' if c['pass'] else 'no'} |"
                   for c in verdict["criteria"]]
+        g = (hold_run.get("metrics") or {}).get("gate")
+        if g:
+            lines += ["", f"Pass gate ({'passed' if g['pass'] else 'not passed'}; a reading aid, the kill criteria decide):", "",
+                      "| check | value | pass | asks |", "|---|---|---|---|"]
+            lines += [f"| {c['check']} | {_fmt(c['value'], '{:.3f}')} | {'yes' if c['pass'] else 'no'} | {c['about']} |" for c in g["checks"]]
     else:
         lines.append("Not run: it runs once, with one variant chosen from the in-sample results.")
     # 8 caveats
