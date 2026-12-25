@@ -71,6 +71,7 @@ def _env(tmp_path, monkeypatch):
         return out, {**rep, "id": "abcdefabcdef"}
 
     monkeypatch.setattr(runner, "run_spec", fake_run)
+    monkeypatch.setattr(runner, "check_spec", lambda h, s: [])  # the stand-in runs: nothing to check
     monkeypatch.setattr(rep_mod, "run_report", fake_report)
     monkeypatch.setattr("sophie_code.quant.store.RunStore", lambda h: store)
     monkeypatch.setattr("sophie_code.quant.datasets.get", lambda h, name: SimpleNamespace(name=name, path="x"))
