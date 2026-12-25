@@ -51,7 +51,7 @@ def adjust(prices: pd.DataFrame) -> pd.DataFrame:
 
 def _facts_rows(cik: int, symbols: list[str], fetch_facts: Callable, errors: list[str], sync_dir: Path) -> pd.DataFrame:
     """One company's point-in-time rows, from the week-old cache or EDGAR."""
-    cache = sync_dir / "edgar" / f"{int(cik)}.parquet"
+    cache = sync_dir / "edgar" / f"v{edgar.EXTRACT_VERSION}" / f"{int(cik)}.parquet"
     fresh = cache.is_file() and (datetime.now().timestamp() - cache.stat().st_mtime) < FACTS_MAX_AGE_DAYS * 86400
     if fresh:
         rows = pd.read_parquet(cache)

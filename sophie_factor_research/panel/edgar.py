@@ -15,6 +15,9 @@ overwrite the current figure. The rules, applied per field:
 5. Over time, a filing about a period older than one already known is dropped (an amendment of last year's
    10-K must not replace this year's figure); the same period filed again (an amendment) replaces it.
 6. `available` = filed + 1 day: the value is usable from the day after it was published.
+0. Before all of these: a period end after its own filing date is a filer's typo (cover pages dated 2027 in a 2026
+   10-Q happen), so it is capped at the filing date. Left alone, rule 5 would take the typo as the newest period
+   and drop every real filing after it.
 """
 
 from __future__ import annotations
@@ -39,6 +42,9 @@ FIELDS: dict[str, tuple[str, list[tuple[str, str, str]]]] = {
     "cfo": ("annual", [("us-gaap", "NetCashProvidedByUsedInOperatingActivities", "USD")]),
 }
 COLUMNS = ["symbol", "field", "value", "available", "period_end", "form", "filed", "cik"]
+# The extracted rows are cached per company under this version; bump it whenever a rule here changes, so the next
+# sync re-extracts every company instead of reusing rows made under the old rules. 2: rule 0 (period-end typos).
+EXTRACT_VERSION = 2
 
 
 def _entries(facts: dict, kind: str, tags: list[tuple[str, str, str]]) -> pd.DataFrame:
@@ -70,6 +76,7 @@ def facts_to_rows(facts: dict, symbol: str, cik: int | None = None) -> pd.DataFr
             continue
         df["period_end"] = pd.to_datetime(df["period_end"])
         df["filed"] = pd.to_datetime(df["filed"])
+        df["period_end"] = df["period_end"].where(df["period_end"] <= df["filed"], df["filed"])  # rule 0
         # rule 3: the best tag per filing and period
         df = df.sort_values("prio").drop_duplicates(["accn", "period_end"], keep="first")
         # rule 4: per filing, its own latest period

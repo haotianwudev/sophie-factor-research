@@ -116,7 +116,7 @@ def test_sync_builds_publishes_and_reports(tmp_path):
     c = m["counts"]
     assert c["members"] == 3 and c["members_without_prices"] == 1 and c["symbols_with_fundamentals"] == 1
     assert len(m["files"]) == 3 and len(m["hash"]) == 16 and not m["errors"]
-    assert (tmp_path / "sync" / "edgar" / "1.parquet").is_file()  # the facts cache
+    assert (tmp_path / "sync" / "edgar" / f"v{edgar.EXTRACT_VERSION}" / "1.parquet").is_file()  # the facts cache, per rules version
     assert sync.last_status(tmp_path / "sync")["hash"] == m["hash"]
     assert m["ok"] and m["synced_at"] and "1 members without prices" in m["summary"]
     text = sync.format_status(m)
@@ -178,3 +178,13 @@ def test_register_with_sophie_points_datasets_at_the_panel(tmp_path):
     ds = datasets.get(home, "sp500_fund")
     assert ds.role == "fundamentals" and datasets.read_status(ds)["summary"] == "fine"
     assert len(datasets.load(datasets.get(home, "sp500_bars"))) == 5
+
+
+def test_edgar_caps_a_period_end_typo_at_its_filing_date():
+    facts = {"facts": {"dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+        _fact(100, "2027-07-17", "2026-07-23", form="10-Q", accn="q2"),  # the filer typed 2027
+        _fact(110, "2026-10-15", "2026-10-25", form="10-Q", accn="q3"),  # a real later filing
+    ]}}}}}
+    rows = edgar.facts_to_rows(facts, "AAL").sort_values("available")
+    sh = rows[rows.field == "shares"]
+    assert sh.value.tolist() == [100, 110] and sh.period_end.iloc[0] == pd.Timestamp("2026-07-23")

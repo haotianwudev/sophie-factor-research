@@ -1,5 +1,26 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.5.1: the EDGAR pass on real filings; a period-end typo rule; a versioned cache
+
+**What changed**
+- `edgar.py` rule 0: a period end after its own filing date (a filer's cover-page typo: AAL dated shares 2027-07-17
+  in a 2026 10-Q) is capped at the filing date. Without it, rule 5 took the typo as the newest period and dropped
+  every later real filing (AAL's share count froze).
+- The EDGAR row cache is keyed by `edgar.EXTRACT_VERSION` (`equity_panel_sync/edgar/v2/`), so changing a rule
+  re-extracts every company instead of reusing rows made under the old rules.
+
+**Verified (real data; SEC_USER_AGENT set by the user)**
+- 141,314 point-in-time rows for 627 companies: assets 627, equity 626, net_income 623, cfo 617, revenue 609,
+  shares 599, gross_profit 293 (many firms do not tag it). XBRL starts in 2009.
+- No field's period steps back; nothing is usable before its period ends (35 typo rows before the fix, 0 after);
+  usable a median 36 days after the period ends (95% within 60); Apple's assets match its 10-K (FY2024 $365.0B,
+  usable the day after filing).
+- sp500_qlib rebuilt with `$assets $cfo $equity $gross_profit $net_income $revenue $shares`.
+- First fundamental factor report, 2011-2026 (`38c810b08243`): ep rank IC 0.021 (t 2.26) and size 0.034 (t 4.62) clear
+  the bar; bm, roe, gp_a, asset_growth, accruals do not; mom_12_1 and lowvol_60 stay negative. Size is the factor
+  survivorship flatters most (the small members that failed are missing): treat it as suspect until tested with
+  delisted stocks.
+
 ## 2026-12-24 — 0.5.0: models, filters, neutralization, the optimizer, the pass gate (plan step 5)
 
 **What changed**

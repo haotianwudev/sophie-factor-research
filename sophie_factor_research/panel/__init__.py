@@ -6,7 +6,7 @@
         membership/membership.parquet          symbol, start, end, index, company
     <SOPHIE_QUANT_DATA>/equity_panel_sync/     bookkeeping, never inside the panel (SOPHIE fingerprints it)
         manifest.json                          sources, counts, cleaning results, file hashes; the datasets' status
-        edgar/<cik>.parquet                    extracted EDGAR facts, refreshed after a week
+        edgar/v<N>/<cik>.parquet               extracted EDGAR facts per rules version, refreshed after a week
 
 Modules: sources (every network call, injectable), edgar (company facts -> point-in-time rows),
 clean (named checks with counts), sync (build, publish, register, status). Run it with
