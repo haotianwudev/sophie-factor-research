@@ -92,7 +92,7 @@ windows line up; a real factor's IC is measured on the window the portfolio earn
 
 **First result (2006-2026, survivors-only S&P 500):** the price factors (12-1 momentum, 1-month reversal, 60-day
 low volatility, max daily return, Amihud illiquidity, dollar volume) all have rank IC within 0.01 of zero; no
-price-only edge in large caps here. Fundamentals (value, quality, investment) wait for the EDGAR pass.
+price-only edge in large caps here. With the EDGAR fundamentals (2011-2026), earnings yield (rank IC 0.021, t 2.26) and size (0.034, t 4.62) clear the bar; the first accepted strategy, `value-ep` (ep + size, sector-neutral, OOS Sharpe 0.79 from 2021), is in effect a size bet, which survivors-only data flatters most.
 
 ## Layer 1: the equity panel (`sophie_factor_research.panel`)
 

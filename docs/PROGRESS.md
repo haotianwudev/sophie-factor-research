@@ -1,5 +1,15 @@
 # Progress (newest first)
 
+## 2026-12-24 — the first accepted strategy: value-ep (a size bet, survivorship-suspect)
+
+- SOPHIE, end to end (`us-factor-ls/value-ep`, 2011-2026, holdout from 2021, sector-neutral): ep alone (Sharpe -0.12
+  in-sample) and ep + bm (-0.04) lost; ep + size made Sharpe 0.48 in-sample, chosen on that alone; its one holdout
+  passed both kill criteria and all four gate checks: OOS Sharpe 0.79, CAGR 7.5%, max drawdown -13%, beta 0.02, PSR
+  0.98. Every number in her summary matched STRATEGY.md; the gate's OOS Sharpe equals the record's (the 0.5.0 fix).
+- Her reading, and ours: the book is a sector-neutral **size** bet (inside it ep's rank IC 0.003, size 0.038), not
+  value. Size is what survivors-only prices flatter most (the small members that failed are missing), so this is
+  not evidence of an edge until it is retested on prices that include delisted stocks (plan §9).
+
 ## 2026-12-24 — 0.5.1: the EDGAR pass on real filings; a period-end typo rule; a versioned cache
 
 **What changed**
