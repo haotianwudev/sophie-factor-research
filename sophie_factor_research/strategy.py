@@ -217,6 +217,18 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
             if w not in warns:
                 warns.append(w)
     lines += ["", "## Warnings and caveats"] + ([f"- {w}" for w in warns] or ["- none recorded"])
+    ex = d.get("explanations") or {}
+    lines += ["", "## NotebookLM explanations"]
+    if ex:
+        for kind in ("briefing", "critique", "audio"):
+            e = ex.get(kind)
+            if e:
+                lines.append(f"- {kind}: `{e['file']}` (saved {e['saved']})")
+        brief = ex.get("briefing")
+        if brief and Path(brief["file"]).is_file():
+            lines += ["", "### Briefing (NotebookLM, from EXPLAIN.md)", "", Path(brief["file"]).read_text(encoding="utf-8").strip()]
+    else:
+        lines.append("None yet: factor_strategy(action='explain') writes the NotebookLM source and the steps.")
     lines += ["", "## Paper trading", LAYER_TEXT["paper"], "", "## Changelog"] + [f"- {c}" for c in d.get("changelog", [])]
     return "\n".join(lines) + "\n"
 

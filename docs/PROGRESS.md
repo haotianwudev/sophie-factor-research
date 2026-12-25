@@ -1,5 +1,18 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.6.0: explaining a strategy through NotebookLM (plan step 6; live check pending)
+
+- `explain.py`: `factor_strategy(action="explain")` writes `strategies/<name>/EXPLAIN.md` (the layers' texts, a
+  glossary of the numbers, then the full record) as one NotebookLM source and returns the steps with three fixed
+  questions (`PROMPTS`: a briefing for a PM, an audio overview, a skeptical risk manager's critique).
+  `save_explanation(kind, text)` files NotebookLM's briefing / critique (`notebooklm/<kind>.md`) or the audio file's
+  path; the record gains "NotebookLM explanations" (with the briefing), the Factors tab a NotebookLM panel (the
+  briefing, the critique, an audio player through the Projects tab's `/projects/file`).
+- The Factors strip's factor count now comes from the charted run's own spec (it showed the base spec's).
+- Verified offline (26 tests: the source, the steps, every save, the record section, the tab's data). **Live check
+  pending:** NotebookLM's Google sign-in expired (token fetch fails; `notebooklm auth refresh` cannot renew it); the
+  user runs `notebooklm login`, then SOPHIE runs the flow on value-ep.
+
 ## 2026-12-24 — the first accepted strategy: value-ep (a size bet, survivorship-suspect)
 
 - SOPHIE, end to end (`us-factor-ls/value-ep`, 2011-2026, holdout from 2021, sector-neutral): ep alone (Sharpe -0.12

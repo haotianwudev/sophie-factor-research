@@ -115,6 +115,7 @@ def test_factors_tab_api(tmp_path, monkeypatch):
     assert code == 200 and run["long"][-1][1] == pytest.approx(1.01) and run["quintiles"]["Q5"] == pytest.approx(0.03)
     assert run["ic"][0] == ["2020-01-31", 0.05] and run["periods"][0]["n_long"] == 90
     assert run["warnings"] == ["survivors only: test", "w1"] and run["metrics"]["cagr"] == pytest.approx(0.02)  # merged from the run store
+    assert run["params"]["factors"] == ["rev_1m"]  # the charted run's own spec, for the strip
     assert viewer.api("/api/factors/one", {"id": ["../etc"]}, home_dir, None)[0] == 400
     assert viewer.api("/api/factors/run", {"id": ["nothex"]}, home_dir, None)[0] == 400
     assert viewer.api("/api/factors/one", {"id": ["p1/nope"]}, home_dir, None)[0] == 404
@@ -144,3 +145,30 @@ def test_walk_forward_action(tmp_path, monkeypatch):
     assert seen["spec"]["end"] == "2019-12-31" and seen["grid"] == {"quantile": [0.1, 0.2]} and seen["project"] == "p1"
     rec = tool.invoke({"action": "report", "name": "wf-test"})
     assert "## Walk-forward (variant `base`, before the holdout)" in rec and "| 2006-2010 | 2011-2012 |" in rec
+
+
+def test_explain_flow_source_save_record_and_tab(tmp_path, monkeypatch):
+    from sophie_factor_research import explain
+
+    tool, calls, store, home_dir = _env(tmp_path, monkeypatch)
+    tool.invoke({"action": "create", "name": "ex-test", "hypothesis": "Reversal earns a spread in large caps, after costs.",
+                 "base": BASE, "kill": KILL, "holdout_start": "2020-01-01"})
+    out = tool.invoke({"action": "explain", "name": "ex-test"})
+    folder = home_dir / "projects" / "p1" / "strategies" / "ex-test"
+    src = (folder / "EXPLAIN.md").read_text()
+    assert "## The layers of a factor long/short strategy" in src and "**Rank IC:**" in src and "## The record" in src
+    assert "nlm_add_source" in out and explain.PROMPTS["critique"] in out and "save_explanation" in out
+    assert tool.invoke({"action": "save_explanation", "name": "ex-test", "kind": "summary", "text": "x"}).startswith("Error")
+    out = tool.invoke({"action": "save_explanation", "name": "ex-test", "kind": "briefing", "text": "The strategy buys losers."})
+    assert "Still to do: critique, audio" in out and (folder / "notebooklm" / "briefing.md").is_file()
+    assert tool.invoke({"action": "save_explanation", "name": "ex-test", "kind": "audio", "text": str(tmp_path / "nope.mp3")}).startswith("Error")
+    audio = home_dir / "projects" / "p1" / "notebooklm" / "nb" / "audio" / "overview.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3")
+    tool.invoke({"action": "save_explanation", "name": "ex-test", "kind": "audio", "text": str(audio)})
+    tool.invoke({"action": "save_explanation", "name": "ex-test", "kind": "critique", "text": "Survivorship is the main gap."})
+    rec = (folder / "STRATEGY.md").read_text()
+    assert "## NotebookLM explanations" in rec and "### Briefing (NotebookLM" in rec and "The strategy buys losers." in rec
+    code, one = viewer.api("/api/factors/one", {"id": ["p1/ex-test"]}, home_dir, None)
+    assert code == 200 and one["explained"]["critique"]["text"].startswith("Survivorship")
+    assert one["explained"]["audio"]["project_path"] == "nb/audio/overview.mp3" and one["project"] == "p1"

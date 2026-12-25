@@ -77,7 +77,7 @@ def run_detail(home: Path, run_id: str) -> dict:
     warnings = list(dict.fromkeys([*(stored.get("warnings") or []), *res.get("warnings", [])]))
     return {"run_id": run_id, "equity": eq, "long": long_, "short": short_, "bench": bench, "ic": ic,
             "quintiles": quint, "periods": periods, "metrics": metrics, "notes": stored.get("notes") or res.get("notes", []),
-            "warnings": warnings}
+            "warnings": warnings, "params": ((stored.get("spec") or {}).get("params") or {})}
 
 
 def _stored_run(home: Path, run_id: str) -> dict | None:
@@ -121,8 +121,16 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
             f = Path(home) / "quant" / "factor_reports" / d["factor_report"] / "report.json"
             if f.is_file():
                 report = json.loads(f.read_text(encoding="utf-8"))
+        explained = {}
+        for kind, e in (d.get("explanations") or {}).items():
+            f = Path(e.get("file") or "")
+            if kind == "audio":
+                explained[kind] = {"saved": e.get("saved"), "project_path": e.get("project_path")}
+            elif f.is_file() and folder.resolve() in f.resolve().parents:  # only the strategy's own files
+                explained[kind] = {"saved": e.get("saved"), "text": f.read_text(encoding="utf-8")}
         return 200, {"strategy": d, "record": rec.read_text(encoding="utf-8") if rec.is_file() else "",
-                     "layers": LAYERS, "manifest": _manifest(home), "report": report}
+                     "layers": LAYERS, "manifest": _manifest(home), "report": report, "explained": explained,
+                     "project": sid.split("/")[0]}
     if route == "/api/factors/run":
         rid = (qs.get("id") or [""])[0]
         if not RUN_RE.match(rid):
@@ -215,7 +223,7 @@ function layerValue(key) {
   const c = man ? man.counts || {} : {};
   switch (key) {
     case "data": return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
-    case "factors": { const f = (st.base.params || {}).factors || []; const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
+    case "factors": { const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];  // the charted run's own factors const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
       return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"]; }
     case "model": return RUN ? ["IC " + num(m.ic_mean), (m.model || "composite") + " · t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
     case "filter": return RUN && m.eligible_avg != null ? [Math.round(m.eligible_avg) + " eligible", "per rebalance, after filters", "ok"]
@@ -294,6 +302,17 @@ function layerPanel(key) {
   } else body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;
   return `<div class="card"><div class="label">${esc(ONE.layers.find(l => l[0] === key)[1])}</div><div class="explain">${esc(text[key])}</div>${body}</div>`;
 }
+function nlmPanel() {  // NotebookLM's explanations of this strategy (explain.py), filed by factor_strategy save_explanation
+  const ex = ONE.explained || {}, st = ONE.strategy;
+  const audio = ex.audio && ex.audio.project_path
+    ? `<audio controls preload="none" style="width:100%" src="/projects/file?slug=${encodeURIComponent(ONE.project)}&path=${encodeURIComponent(ex.audio.project_path)}"></audio>`
+    : `<div class="muted">No audio overview yet.</div>`;
+  const text = (k, title) => ex[k] ? `<div class="label" style="margin-top:14px">${title} <span class="muted" style="text-transform:none;letter-spacing:0">saved ${esc(String(ex[k].saved).slice(0, 16))}</span></div><div style="font-size:13.5px;line-height:1.6">${mdRender(ex[k].text)}</div>`
+                                   : `<div class="label" style="margin-top:14px">${title}</div><div class="muted">Not saved yet.</div>`;
+  return `<div class="card"><div class="label">NotebookLM explanations</div>` +
+    `<div class="explain">NotebookLM read this strategy's record (EXPLAIN.md: the record plus a primer on reading it) and answered three fixed questions. Ask SOPHIE: "explain ${esc(st.name)} with NotebookLM".</div>` +
+    `<div class="label">Audio overview</div>${audio}` + text("briefing", "Briefing for a portfolio manager") + text("critique", "A risk manager's critique") + `</div>`;
+}
 function draw(active) {
   const st = ONE.strategy;
   const strip = ONE.layers.map(([k, title]) => { const [v, s, cls] = layerValue(k);
@@ -301,13 +320,15 @@ function draw(active) {
   const fr = focusRun(st);
   document.getElementById("detail").innerHTML =
     `<div class="card"><div class="head"><strong style="font-size:16px">${esc(st.name)}</strong> ${badge(st.status)}` +
-    `<span class="end"><button class="btn sm" id="recBtn">Record (STRATEGY.md)</button></span></div>` +
+    `<span class="end"><button class="btn sm" id="nlmBtn">NotebookLM${Object.keys(ONE.explained || {}).length ? " (" + Object.keys(ONE.explained).length + ")" : ""}</button><button class="btn sm" id="recBtn">Record (STRATEGY.md)</button></span></div>` +
     `<div class="muted" style="margin-top:4px">${esc(st.hypothesis)}</div>` +
     `<div class="muted" style="margin-top:4px">data ${esc(st.base.data)} ${esc(st.base.start)} to ${esc(st.base.end)} · holdout from ${esc(st.holdout_start)}${fr ? ` · charts from run <a class="link" href="/runs?id=${esc(fr.id)}"><code>${esc(fr.id)}</code></a> (${esc(fr.label)})` : ""}</div>` +
     `<div class="strip" style="margin-top:12px">${strip}</div></div>` +
-    (active === "record" ? `<div class="card" style="font-size:13.5px;line-height:1.6">${ONE.record ? mdRender(ONE.record) : '<span class="muted">No record yet.</span>'}</div>` : layerPanel(active));
+    (active === "record" ? `<div class="card" style="font-size:13.5px;line-height:1.6">${ONE.record ? mdRender(ONE.record) : '<span class="muted">No record yet.</span>'}</div>`
+      : active === "notebooklm" ? nlmPanel() : layerPanel(active));
   document.querySelectorAll(".layer").forEach(b => b.onclick = () => draw(b.dataset.k));
   document.getElementById("recBtn").onclick = () => draw("record");
+  document.getElementById("nlmBtn").onclick = () => draw("notebooklm");
 }
 async function show(id, layer) {
   document.querySelectorAll("#list .item").forEach(b => b.classList.toggle("active", b.dataset.id === id));
@@ -318,7 +339,7 @@ async function show(id, layer) {
   RUN = fr ? await fetch(`/api/factors/run?id=${encodeURIComponent(fr.id)}`).then(x => x.json()) : null;
   if (RUN && RUN.error) RUN = null;
   if (RUN) RUN.label = fr.label;
-  draw(layer && (layer === "record" || ONE.layers.some(l => l[0] === layer)) ? layer : ONE.strategy.runs.holdout ? "backtest" : "factors");
+  draw(layer && (layer === "record" || layer === "notebooklm" || ONE.layers.some(l => l[0] === layer)) ? layer : ONE.strategy.runs.holdout ? "backtest" : "factors");
 }
 async function init() {
   DATA = await fetch("/api/factors").then(r => r.json());

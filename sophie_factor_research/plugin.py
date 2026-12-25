@@ -81,7 +81,7 @@ def make_tools(home, settings=None) -> list:
     def factor_strategy(action: str, name: str = "", hypothesis: str = "", base: dict | None = None,
                         variants: dict | None = None, kill: list | None = None, holdout_start: str = "",
                         variant: str = "", grid: dict | None = None, train_years: int = 5, test_years: int = 2,
-                        objective: str = "sharpe") -> str:
+                        objective: str = "sharpe", kind: str = "", text: str = "") -> str:
         """A factor long/short strategy (engine qlib_ls; option strategies use option_study instead), written down
         before it is tested and run in a fixed order. action:
         - list: the strategies and their stage
@@ -97,6 +97,10 @@ def make_tools(home, settings=None) -> list:
         - holdout: ONE `variant` over the whole period with oos_start = holdout_start; the kill criteria decide;
           once per strategy, whatever the result
         - report: regenerate and show STRATEGY.md (also shown in the viewer's Factors tab)
+        - explain: write EXPLAIN.md (the record plus a primer on reading it) as a NotebookLM source, and the steps:
+          add it to the project's notebook, ask for a briefing and a risk critique, generate an audio overview
+        - save_explanation: file NotebookLM's answer with the strategy: kind briefing | critique (text = the answer)
+          or audio (text = the path nlm_artifacts copied the file to); shown in the record and the Factors tab
         The record lives in the open project's strategies/<name>/ (strategy.json + STRATEGY.md)."""
         from sophie_code.quant import runner
         from sophie_code.quant.store import RunStore
@@ -179,7 +183,20 @@ def make_tools(home, settings=None) -> list:
             if action == "report":
                 out = fs.write_record(st, home, store)
                 return out.read_text(encoding="utf-8")[:6000]
-            return "Error: action is one of list, create, in_sample, walk_forward, holdout, report"
+            if action == "explain":
+                from sophie_factor_research import explain
+
+                return explain.next_steps(st, explain.write_source(st, home, store))
+            if action == "save_explanation":
+                from sophie_factor_research import explain
+
+                path = explain.save(st, kind.strip().lower(), text)
+                fs.write_record(st, home, store)
+                left = [k for k in explain.KINDS if k not in st.data.get("explanations", {})]
+                return (f"Saved the {kind} to {path}; the record and the Factors tab show it."
+                        + (f" Still to do: {', '.join(left)}." if left else " All three explanations are saved."))
+            return ("Error: action is one of list, create, in_sample, walk_forward, holdout, report, explain, "
+                    "save_explanation")
         except (fs.StudyError, ValueError, KeyError) as exc:
             return f"Error: {exc}"
         except RuntimeError as exc:
