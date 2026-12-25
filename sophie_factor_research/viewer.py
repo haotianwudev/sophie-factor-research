@@ -1,0 +1,368 @@
+"""The viewer's Factors tab (`sophie_code.viewer_tabs` entry point): factor strategies across every project, each
+as a strip of its layers (Data -> Factors -> Model -> Filter -> Portfolio -> Backtest -> Paper) with a panel per
+layer: what it does (strategy.LAYERS, the same text as the record), its numbers and charts, its warnings; and the
+full STRATEGY.md. Read-only: everything comes from strategy.json, the stored runs' files and the panel manifest.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from pathlib import Path
+
+ID_RE = re.compile(r"^(_|[a-z0-9][a-z0-9_\-]*)/[a-z0-9][a-z0-9_\-]{0,47}$")
+RUN_RE = re.compile(r"^[0-9a-f]{12}$")
+MAX_POINTS = 400
+
+
+def _csv(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _num(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x and abs(x) != float("inf") else None
+
+
+def _manifest(home: Path) -> dict | None:
+    """The equity panel's manifest, found through the sp500_bars dataset's status file."""
+    try:
+        reg = json.loads((Path(home) / "quant" / "datasets.json").read_text(encoding="utf-8"))
+        status = (reg.get("sp500_bars") or {}).get("status")
+        return json.loads(Path(status).read_text(encoding="utf-8")) if status else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def run_detail(home: Path, run_id: str) -> dict:
+    """A qlib_ls run's own files: equity and legs (downsampled), rank IC per period, quintiles, per-rebalance counts."""
+    folder = Path(home) / "quant" / "runs" / run_id
+    daily = _csv(folder / "report.csv")
+    step = max(1, len(daily) // MAX_POINTS)
+    eq, long_, short_, bench = [], [], [], []
+    cl = cs = cb = 1.0
+    for i, r in enumerate(daily):
+        cl *= 1 + (_num(r.get("long_ret")) or 0.0)
+        cs *= 1 + (_num(r.get("short_ret")) or 0.0)
+        cb *= 1 + (_num(r.get("bench")) or 0.0)
+        if i % step == 0 or i == len(daily) - 1:
+            d = r.get("date") or r.get("") or next(iter(r.values()))
+            eq.append([d[:10], _num(r.get("equity"))])
+            long_.append([d[:10], cl])
+            short_.append([d[:10], cs])
+            bench.append([d[:10], cb])
+    ic = [[(r.get("") or next(iter(r.values())))[:10], _num(r.get("rank_ic"))] for r in _csv(folder / "ic.csv")]
+    q = _csv(folder / "quantiles.csv")
+    quint = {}
+    if q:
+        for col in [c for c in q[0] if c.startswith("Q")]:
+            vals = [x for x in (_num(r[col]) for r in q) if x is not None]
+            quint[col] = sum(vals) / len(vals) if vals else None
+    periods = [{"date": (r.get("date") or "")[:10], "n_long": _num(r.get("n_long")), "turnover": _num(r.get("turnover"))}
+               for r in _csv(folder / "periods.csv")]
+    res = {}
+    if (folder / "result.json").is_file():
+        res = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    # the run store's record adds what SOPHIE's runner computed: standard metrics (CAGR, Sharpe, drawdown, PSR),
+    # the in-sample / out-of-sample split, and every warning (the engine's checks, red flags)
+    stored = _stored_run(home, run_id) or {}
+    metrics = {**res.get("metrics", {}), **(stored.get("metrics") or {})}
+    warnings = list(dict.fromkeys([*(stored.get("warnings") or []), *res.get("warnings", [])]))
+    return {"run_id": run_id, "equity": eq, "long": long_, "short": short_, "bench": bench, "ic": ic,
+            "quintiles": quint, "periods": periods, "metrics": metrics, "notes": stored.get("notes") or res.get("notes", []),
+            "warnings": warnings}
+
+
+def _stored_run(home: Path, run_id: str) -> dict | None:
+    from types import SimpleNamespace
+
+    from sophie_code.quant.store import RunStore
+
+    q = Path(home) / "quant"
+    try:
+        return RunStore(SimpleNamespace(root=q, runs_db=q / "runs.sqlite", runs_dir=q / "runs")).get(run_id)
+    except Exception:  # noqa: BLE001 - the tab still shows the run's own files
+        return None
+
+
+def api(route: str, qs: dict, home, store) -> tuple[int, object]:
+    from sophie_factor_research.strategy import LAYERS, strategy_dirs
+
+    if home is None:
+        return 404, {"error": "no SOPHIE home"}
+    if route == "/api/factors":
+        rows = []
+        for sid, folder in strategy_dirs(home):
+            d = json.loads((folder / "strategy.json").read_text(encoding="utf-8"))
+            rows.append({"id": sid, "project": sid.split("/")[0], "name": d["name"], "status": d["status"],
+                         "hypothesis": d["hypothesis"], "updated": d.get("updated", ""),
+                         "verdict": (d.get("verdict") or {}).get("pass")})
+        m = _manifest(home)
+        return 200, {"strategies": rows, "layers": LAYERS,
+                     "panel": {"summary": m.get("summary"), "built_at": m.get("built_at")} if m else None}
+    if route == "/api/factors/one":
+        sid = (qs.get("id") or [""])[0]
+        if not ID_RE.match(sid):
+            return 400, {"error": "bad strategy id"}
+        folder = dict(strategy_dirs(home)).get(sid)
+        if folder is None:
+            return 404, {"error": "no such factor strategy"}
+        d = json.loads((folder / "strategy.json").read_text(encoding="utf-8"))
+        rec = folder / "STRATEGY.md"
+        report = None
+        if d.get("factor_report") and RUN_RE.match(d["factor_report"]):
+            f = Path(home) / "quant" / "factor_reports" / d["factor_report"] / "report.json"
+            if f.is_file():
+                report = json.loads(f.read_text(encoding="utf-8"))
+        return 200, {"strategy": d, "record": rec.read_text(encoding="utf-8") if rec.is_file() else "",
+                     "layers": LAYERS, "manifest": _manifest(home), "report": report}
+    if route == "/api/factors/run":
+        rid = (qs.get("id") or [""])[0]
+        if not RUN_RE.match(rid):
+            return 400, {"error": "bad run id"}
+        if not (Path(home) / "quant" / "runs" / rid).is_dir():
+            return 404, {"error": "no such run"}
+        return 200, run_detail(home, rid)
+    return 404, {"error": "unknown factors route"}
+
+
+BODY = r"""<body>
+<header>
+  <div class="brand"><span class="mark">S</span> SOPHIE Viewer</div>
+  <nav class="tabs">
+    <a id="wikiTab" href="/">Wiki</a>
+    <a href="/sqlite">Data</a>
+    <a id="runsTab" href="/runs">Runs</a>
+    <a href="/projects">Projects</a>
+    <a class="active" href="/factors">Factors</a>
+  </nav>
+  <span class="pill">read-only</span>
+  <button class="btn sm theme-btn" id="themeBtn" title="Toggle light/dark theme (t)"><span class="ico">◐</span> <span id="themeLabel">Light</span></button>
+</header>
+<div class="layout">
+  <aside>
+    <div class="label">Factor strategies</div>
+    <div id="list" class="muted">Loading…</div>
+    <div class="label">Equity panel</div>
+    <div id="panel" class="muted" style="font-size:12px"></div>
+  </aside>
+  <main id="detail"><div class="card muted">Loading…</div></main>
+</div>
+<style>
+  .strip { display: flex; gap: 6px; flex-wrap: wrap; }
+  .layer { flex: 1; min-width: 118px; text-align: left; cursor: pointer; border: 1px solid var(--border); background: var(--panel-2);
+    border-radius: 10px; padding: 9px 11px; color: var(--text); font-family: inherit; transition: border-color 120ms, background 120ms; }
+  .layer:hover { border-color: var(--border-strong); }
+  .layer.active { border-color: var(--accent); background: var(--accent-soft); }
+  .layer .n { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+  .layer .v { font-size: 15px; font-weight: 700; margin-top: 3px; }
+  .layer .s { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+  .dot.ok { background: var(--green); } .dot.warn { background: var(--amber); } .dot.off { background: var(--border-strong); }
+  .explain { font-size: 13.5px; line-height: 1.6; color: var(--text-soft); margin: 4px 0 12px; }
+  svg text { fill: var(--muted); font-size: 11px; }
+</style>
+<script>
+if (!__HAS_WIKI__) document.getElementById("wikiTab").style.display = "none";
+if (!__HAS_RUNS__) document.getElementById("runsTab").style.display = "none";
+__COMMON_JS__
+let DATA = null, ONE = null, RUN = null;
+const pct = (v, d = 1) => v == null ? "-" : (v * 100).toFixed(d) + "%";
+const num = (v, d = 3) => v == null ? "-" : Number(v).toFixed(d);
+function md(text) {  // the record's Markdown (same subset as the Options tab): headings, bullets, tables, bold, code
+  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([0-9a-f]{12})`/g, `<a class="link" href="/runs?id=$1"><code>$1</code></a>`).replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = []; let table = null;
+  for (const line of text.split("\n")) {
+    if (/^\|/.test(line)) {
+      if (/^\|[\s:|-]+\|$/.test(line)) continue;
+      const cells = line.trim().replace(/^\||\|$/g, "").split("|");
+      if (!table) { table = []; out.push("<div class='table-wrap'><table><thead><tr>" + cells.map(c => `<th>${inline(c.trim())}</th>`).join("") + "</tr></thead><tbody>"); }
+      else out.push("<tr>" + cells.map(c => `<td>${inline(c.trim())}</td>`).join("") + "</tr>");
+      continue;
+    }
+    if (table) { out.push("</tbody></table></div>"); table = null; }
+    if (/^# /.test(line)) out.push(`<h2>${inline(line.slice(2))}</h2>`);
+    else if (/^## /.test(line)) out.push(`<h3 style="margin-top:16px">${inline(line.slice(3))}</h3>`);
+    else if (/^- /.test(line)) out.push(`<div style="margin-left:12px">• ${inline(line.slice(2))}</div>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (table) out.push("</tbody></table></div>");
+  return out.join("");
+}
+function lines(series, opts = {}) {  // series: [{name, color, points: [[date, value]]}]
+  const W = 900, H = opts.h || 240, P = 38;
+  const all = series.flatMap(s => s.points.filter(p => p[1] != null));
+  if (!all.length) return `<div class="muted">No data.</div>`;
+  const ts = all.map(p => Date.parse(p[0])), ys = all.map(p => p[1]);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts), lo = Math.min(...ys), hi = Math.max(...ys), sp = (hi - lo) || 1;
+  const x = d => P + (Date.parse(d) - t0) / ((t1 - t0) || 1) * (W - 2 * P), y = v => H - P - (v - lo) / sp * (H - 2 * P);
+  let cut = "";
+  if (opts.cut && Date.parse(opts.cut) > t0 && Date.parse(opts.cut) < t1) {
+    const cx = x(opts.cut).toFixed(1);
+    cut = `<rect x="${cx}" y="${P / 2}" width="${(W - P - cx).toFixed(1)}" height="${H - 1.5 * P}" fill="var(--accent-soft)"/>` +
+          `<text x="${+cx + 6}" y="${P / 2 + 12}">holdout →</text>`;
+  }
+  const paths = series.map(s => `<path d="${s.points.filter(p => p[1] != null).map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("")}" fill="none" stroke="${s.color}" stroke-width="1.6"/>`).join("");
+  const legend = series.map((s, i) => `<text x="${P + i * 150}" y="${H - 6}" style="fill:${s.color}">■ ${esc(s.name)}</text>`).join("");
+  const fmtY = opts.fmt || (v => v.toFixed(2));
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${cut}<text x="${P}" y="14">${fmtY(hi)}</text>` +
+    `<text x="${P}" y="${H - P + 14}">${fmtY(lo)} · ${esc(new Date(t0).toISOString().slice(0, 10))}</text>` +
+    `<text x="${W - P}" y="${H - P + 14}" text-anchor="end">${esc(new Date(t1).toISOString().slice(0, 10))}</text>${paths}${legend}</svg>`;
+}
+function bars(items, opts = {}) {  // items: [[label, value]]
+  const W = 900, H = opts.h || 200, P = 34, vals = items.map(i => i[1] || 0);
+  if (!items.length) return `<div class="muted">No data.</div>`;
+  const hi = Math.max(0, ...vals), lo = Math.min(0, ...vals), sp = (hi - lo) || 1, bw = (W - 2 * P) / items.length;
+  const y = v => P / 2 + (hi - v) / sp * (H - 1.5 * P), zero = y(0), f = opts.fmt || (v => pct(v, 2));
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto"><line x1="${P}" x2="${W - P}" y1="${zero}" y2="${zero}" stroke="var(--border-strong)"/>` +
+    items.map(([lab, v], i) => { const top = Math.min(y(v || 0), zero), h = Math.abs(y(v || 0) - zero);
+      return `<rect x="${(P + i * bw + bw * 0.15).toFixed(1)}" y="${top.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(h, 1).toFixed(1)}" fill="${(v || 0) >= 0 ? "var(--green)" : "var(--red)"}" rx="3"/>` +
+        (items.length <= 30 ? `<text x="${(P + i * bw + bw / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle">${esc(lab)}</text>` +
+        `<text x="${(P + i * bw + bw / 2).toFixed(1)}" y="${(top - 4).toFixed(1)}" text-anchor="middle">${esc(f(v))}</text>` : ""); }).join("") + "</svg>";
+}
+function badge(st) {
+  const col = st === "accepted" ? "var(--green)" : st === "rejected" ? "var(--red)" : "var(--accent)";
+  return `<span style="font-size:11px;font-weight:700;color:${col}">${esc(st)}</span>`;
+}
+function drawList() {
+  const el = document.getElementById("list");
+  document.getElementById("panel").textContent = DATA.panel ? `${DATA.panel.summary} (built ${String(DATA.panel.built_at).slice(0, 16)})` : "Not built: ask SOPHIE to run equity_panel_sync.";
+  if (!DATA.strategies.length) { el.innerHTML = `<div class="muted">No factor strategies yet. Ask SOPHIE: "set up a factor strategy for …" (factor_strategy create).</div>`; return; }
+  el.innerHTML = DATA.strategies.map(s => `<button class="item" data-id="${esc(s.id)}"><span class="t">${esc(s.name)} ${badge(s.status)}</span>` +
+    `<span class="m">${esc(s.project === "_" ? "no project" : s.project)} · ${esc(s.hypothesis.slice(0, 90))}</span></button>`).join("");
+  el.querySelectorAll(".item").forEach(b => b.onclick = () => show(b.dataset.id));
+}
+function focusRun(st) {  // the holdout run when there is one, else the first in-sample variant
+  const h = st.runs.holdout;
+  if (h && h.run_id) return {id: h.run_id, label: `holdout · ${h.variant}`};
+  const is = st.runs.in_sample || {}, k = Object.keys(is)[0];
+  return k ? {id: is[k], label: `in-sample · ${k}`} : null;
+}
+function layerValue(key) {
+  const st = ONE.strategy, m = (RUN && RUN.metrics) || {}, man = ONE.manifest, rep = ONE.report;
+  const c = man ? man.counts || {} : {};
+  switch (key) {
+    case "data": return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
+    case "factors": { const f = (st.base.params || {}).factors || []; const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
+      return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"]; }
+    case "model": return RUN ? ["IC " + num(m.ic_mean), "t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
+    case "filter": return [(st.base.params || {}).market || "sp500", "point-in-time members", "ok"];
+    case "portfolio": return RUN ? [Math.round(m.avg_names_per_side || 0) + " per side", "turnover " + num(m.avg_turnover, 2), "ok"] : ["-", "not run", "off"];
+    case "backtest": { const oos = (st.runs.holdout || {}).out_of_sample;
+      return oos ? ["OOS CAGR " + pct(oos.cagr), "Sharpe " + num(oos.sharpe, 2), st.status === "accepted" ? "ok" : "warn"]
+        : RUN ? ["CAGR " + pct(m.cagr), "in-sample", "warn"] : ["-", "not run", "off"]; }
+    case "paper": return ["not built", "plan step 7", "off"];
+  }
+}
+function layerPanel(key) {
+  const st = ONE.strategy, m = (RUN && RUN.metrics) || {}, text = Object.fromEntries(ONE.layers.map(l => [l[0], l[2]]));
+  let body = "";
+  if (key === "data") {
+    const man = ONE.manifest;
+    if (!man) body = `<div class="muted">The equity panel has not been built.</div>`;
+    else {
+      const c = man.counts || {};
+      const checks = Object.values(man.checks || {}).flat().filter(r => r.rows);
+      body = `<div class="kpis">` + [["stocks with prices", c.symbols_with_prices], ["index members", c.members], ["delisted, no prices", c.members_without_prices], ["fundamental rows", c.fundamental_rows]].map(([l, v]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("") + `</div>` +
+        `<div class="label" style="margin-top:14px">Cleaning</div><div class="table-wrap"><table><thead><tr><th>check</th><th>action</th><th>rows</th><th>what</th></tr></thead><tbody>` +
+        checks.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.action)}</td><td>${Number(r.rows).toLocaleString()}</td><td>${esc(r.about)}</td></tr>`).join("") + `</tbody></table></div>` +
+        `<p class="muted">${esc(man.survivorship || "")}</p>`;
+    }
+  } else if (key === "factors") {
+    const rep = ONE.report;
+    body = rep ? `<div class="muted">Single-factor research on ${esc(rep.start)} to ${esc(rep.end)} (in-sample), ${rep.periods} periods.</div>` +
+      `<div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>factor</th><th>what it captures</th><th>rank IC</th><th>IC t</th><th>hit</th><th>Q5-Q1</th><th>autocorr</th></tr></thead><tbody>` +
+      Object.entries(rep.factors).map(([n, r]) => `<tr><td>${esc(n)}</td><td style="white-space:normal">${esc(r.about)}</td><td class="num">${num(r.ic_mean)}</td><td class="num">${num(r.ic_t, 2)}</td><td class="num">${pct(r.ic_hit, 0)}</td><td class="num">${pct(r.q5_minus_q1, 2)}</td><td class="num">${num(r.rank_autocorr, 2)}</td></tr>`).join("") + `</tbody></table></div>` +
+      `<div class="label" style="margin-top:14px">Rank IC of each factor, in-sample</div>` + bars(Object.entries(rep.factors).map(([n, r]) => [n, r.ic_mean]), {fmt: v => num(v)})
+      : `<div class="muted">No factor report yet (factor_strategy in_sample runs one).</div>`;
+  } else if (key === "model") {
+    if (RUN) {
+      const byYear = {}; RUN.ic.forEach(([d, v]) => { if (v != null) (byYear[d.slice(0, 4)] ||= []).push(v); });
+      body = `<div class="kpis">` + [["mean rank IC", num(m.ic_mean)], ["IC t-stat", num(m.ic_t, 2)], ["IC > 0", pct(m.ic_hit, 0)], ["IC IR (annual)", num(m.ic_ir, 2)]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+        `<div class="label" style="margin-top:14px">Composite rank IC by year (${esc(RUN.label)})</div>` + bars(Object.entries(byYear).map(([y, v]) => [y, v.reduce((a, b) => a + b, 0) / v.length]), {fmt: v => num(v, 2)}) +
+        `<div class="label" style="margin-top:14px">Each factor's rank IC inside the composite</div>` + bars(Object.entries(m.factor_rank_ic || {}), {fmt: v => num(v)});
+    } else body = `<div class="muted">Not run yet.</div>`;
+  } else if (key === "filter") {
+    const q = (st.base.params || {}).quantile || 0.2;
+    body = RUN ? `<div class="label">Stocks eligible at each rebalance (names per side ÷ ${q})</div>` +
+      lines([{name: "eligible", color: "var(--accent)", points: RUN.periods.map(p => [p.date, p.n_long == null ? null : p.n_long / q])}], {fmt: v => v.toFixed(0), h: 200})
+      : `<div class="muted">Not run yet.</div>`;
+  } else if (key === "portfolio") {
+    body = RUN ? `<div class="kpis">` + [["names per side", Math.round(m.avg_names_per_side || 0)], ["turnover / rebalance", num(m.avg_turnover, 2)], ["beta to SPY", num(m.beta, 2)], ["rebalances", m.rebalances]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+      `<div class="label" style="margin-top:14px">Mean return per period by quintile of the score (Q5 = top, held long; Q1 = bottom, held short)</div>` + bars(Object.entries(RUN.quintiles)) +
+      `<div class="label" style="margin-top:14px">Turnover at each rebalance (share of equity, both sides)</div>` +
+      lines([{name: "turnover", color: "var(--violet)", points: RUN.periods.map(p => [p.date, p.turnover])}], {fmt: v => v.toFixed(2), h: 180})
+      : `<div class="muted">Not run yet.</div>`;
+  } else if (key === "backtest") {
+    if (RUN) {
+      const oos = (st.runs.holdout || {}).out_of_sample, v = st.verdict;
+      const cut = st.runs.holdout ? st.holdout_start : null;
+      body = `<div class="label">${esc(RUN.label)}: the book's equity after costs and borrow (growth of 1)</div>` +
+        lines([{name: "long minus short (equity)", color: "var(--green)", points: RUN.equity.map(p => [p[0], p[1] / RUN.equity[0][1]])}], {cut, h: 240}) +
+        `<div class="label" style="margin-top:14px">Each basket's own growth, and SPY: the book earns the long basket minus the short basket</div>` +
+        lines([{name: "long basket", color: "var(--accent)", points: RUN.long}, {name: "short basket", color: "var(--red)", points: RUN.short},
+               {name: "SPY", color: "var(--muted)", points: RUN.bench}], {cut, h: 240}) +
+        `<div class="kpis">` + [["CAGR", pct(m.cagr)], ["Sharpe", num(m.sharpe, 2)], ["max drawdown", pct(m.max_drawdown)], ["cost drag / yr", pct(m.cost_drag_ann)], ["borrow / yr", pct(m.borrow_drag_ann)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l} (whole run)</span></div>`).join("") + `</div>` +
+        (oos ? `<div class="label" style="margin-top:14px">Holdout, out of sample from ${esc(st.holdout_start)}</div><div class="kpis">` + [["CAGR", pct(oos.cagr)], ["Sharpe", num(oos.sharpe, 2)], ["PSR", num(oos.psr, 2)], ["max drawdown", pct(oos.max_drawdown)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l}</span></div>`).join("") + `</div>` : "") +
+        (v ? `<div class="label" style="margin-top:14px">Kill criteria: ${v.pass ? "<span style='color:var(--green)'>ACCEPTED</span>" : "<span style='color:var(--red)'>REJECTED</span>"}</div><div class="table-wrap"><table><thead><tr><th>criterion</th><th>value</th><th>target</th><th>pass</th></tr></thead><tbody>` +
+          v.criteria.map(c => `<tr><td>${esc(c.criterion)}</td><td class="num">${num(c.value)}</td><td class="num">${num(c.target)}</td><td>${c.pass ? "yes" : "no"}</td></tr>`).join("") + `</tbody></table></div>` : "") +
+        ((RUN.warnings || []).length ? `<div class="label" style="margin-top:14px">Warnings</div>` + RUN.warnings.map(w => `<div class="err">• ${esc(w)}</div>`).join("") : "");
+    } else body = `<div class="muted">Not run yet.</div>`;
+  } else body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;
+  return `<div class="card"><div class="label">${esc(ONE.layers.find(l => l[0] === key)[1])}</div><div class="explain">${esc(text[key])}</div>${body}</div>`;
+}
+function draw(active) {
+  const st = ONE.strategy;
+  const strip = ONE.layers.map(([k, title]) => { const [v, s, cls] = layerValue(k);
+    return `<button class="layer ${k === active ? "active" : ""}" data-k="${k}"><div class="n"><span class="dot ${cls}"></span>${esc(title)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></button>`; }).join("");
+  const fr = focusRun(st);
+  document.getElementById("detail").innerHTML =
+    `<div class="card"><div class="head"><strong style="font-size:16px">${esc(st.name)}</strong> ${badge(st.status)}` +
+    `<span class="end"><button class="btn sm" id="recBtn">Record (STRATEGY.md)</button></span></div>` +
+    `<div class="muted" style="margin-top:4px">${esc(st.hypothesis)}</div>` +
+    `<div class="muted" style="margin-top:4px">data ${esc(st.base.data)} ${esc(st.base.start)} to ${esc(st.base.end)} · holdout from ${esc(st.holdout_start)}${fr ? ` · charts from run <a class="link" href="/runs?id=${esc(fr.id)}"><code>${esc(fr.id)}</code></a> (${esc(fr.label)})` : ""}</div>` +
+    `<div class="strip" style="margin-top:12px">${strip}</div></div>` +
+    (active === "record" ? `<div class="card" style="font-size:13.5px;line-height:1.6">${ONE.record ? md(ONE.record) : '<span class="muted">No record yet.</span>'}</div>` : layerPanel(active));
+  document.querySelectorAll(".layer").forEach(b => b.onclick = () => draw(b.dataset.k));
+  document.getElementById("recBtn").onclick = () => draw("record");
+}
+async function show(id, layer) {
+  document.querySelectorAll("#list .item").forEach(b => b.classList.toggle("active", b.dataset.id === id));
+  history.replaceState(null, "", "/factors?id=" + encodeURIComponent(id));
+  ONE = await fetch(`/api/factors/one?id=${encodeURIComponent(id)}`).then(x => x.json());
+  if (ONE.error) { document.getElementById("detail").innerHTML = `<div class="card err">${esc(ONE.error)}</div>`; return; }
+  const fr = focusRun(ONE.strategy);
+  RUN = fr ? await fetch(`/api/factors/run?id=${encodeURIComponent(fr.id)}`).then(x => x.json()) : null;
+  if (RUN && RUN.error) RUN = null;
+  if (RUN) RUN.label = fr.label;
+  draw(layer && (layer === "record" || ONE.layers.some(l => l[0] === layer)) ? layer : ONE.strategy.runs.holdout ? "backtest" : "factors");
+}
+async function init() {
+  DATA = await fetch("/api/factors").then(r => r.json());
+  if (DATA.error) { document.getElementById("detail").innerHTML = `<div class="card err">${esc(DATA.error)}</div>`; return; }
+  drawList();
+  const q = new URLSearchParams(location.search), want = q.get("id");
+  if (want) show(want, q.get("layer"));  // ?layer= links straight to one layer, or "record"
+  else if (DATA.strategies.length) show(DATA.strategies[0].id);
+  else document.getElementById("detail").innerHTML = `<div class="card"><div class="label">How a factor strategy reads here</div>` +
+    DATA.layers.map(l => `<p><strong>${esc(l[1])}.</strong> ${esc(l[2])}</p>`).join("") + `</div>`;
+}
+init();
+</script>
+</body>
+</html>
+"""
+
+
+def tab():
+    from sophie_code.extensions.viewer import ViewerTab
+
+    return ViewerTab(name="Factors", path="/factors", body=lambda: BODY, api_prefix="/api/factors", api=api)

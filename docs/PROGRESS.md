@@ -1,5 +1,38 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.3.0: the strategy record and the Factors tab (plan step 4)
+
+**What changed**
+- `strategy.py`: a factor strategy is SOPHIE's shared study record (`sophie_code.quant.study`, moved into the core
+  from the option plugin so both use one lifecycle), `KIND = "factor"`. `LAYERS`: one plain-English text per layer,
+  used by the record, the tool replies and the tab. `render` writes STRATEGY.md from strategy.json, the stored runs,
+  the panel manifest and the in-sample factor report; every number with its run id.
+- `factor_strategy` tool: list, create (base spec must be qlib_ls; kill criteria compare with values), in_sample
+  (every variant plus a factor report on the same dates), holdout (once), report.
+- `viewer.py`: the Factors tab (`sophie_code.viewer_tabs`): strategies of every project; a strip of seven layers
+  with a status light and one number each; a panel per layer with its text, numbers and charts (cleaning; factor
+  table and IC bars; IC by year; eligible stocks; quintiles and turnover; the book's equity and the baskets vs SPY
+  with the holdout shaded, kill criteria, every warning); the record; `?layer=` links to one layer.
+
+**Verified**
+- 16 offline tests (the tool's stages with the runner and report faked, the record's sections, the tab's API).
+- **End to end through SOPHIE** (`python -m sophie_code -n ... --project "us factor ls"`, local model): she created
+  `rev-lowvol` (rev vs rev + lowvol), ran in-sample with a factor report, chose `rev` from in-sample numbers only,
+  ran the holdout once, and reported REJECTED (OOS CAGR -4.1%, Sharpe -0.12, max drawdown -47.4%; both kill
+  criteria failed) with the caveats; every number matched STRATEGY.md and the stored runs.
+- The Factors tab in headless Chrome on that strategy: Data, Factors, Model, Portfolio and Backtest panels and the
+  record render with real numbers.
+- Found on the way: (1) SOPHIE first filed the strategy with `option_study` (it accepted any engine): fixed in
+  sophie-option-research 0.1.2 and in this prompt; (2) `uv run` in sophie-code re-installs the locked plugin over an
+  editable one when the core's version changes, so live checks run SOPHIE with `.venv/Scripts/python -m
+  sophie_code`; (3) `python -m sophie_code.extensions.viewer` serves no plugin tabs (the module loads twice and the
+  isinstance check fails), reported to the core.
+
+**Next**
+- 0.4.0: move onto SOPHIE's plugin kit (v0.28.0): `needs()`, `atomic_write`, the shared tab header and `mdRender`,
+  plugin name `factor`, a minimum SOPHIE version.
+- SEC_USER_AGENT (the user) -> EDGAR pass -> fundamental factors. Then plan step 5.
+
 ## 2026-12-24 — 0.2.1: installed by SOPHIE as her `factor` extra
 
 - SOPHIE installs this repo from GitHub as a git source in her lock file (like sophie-paper-research), so a full

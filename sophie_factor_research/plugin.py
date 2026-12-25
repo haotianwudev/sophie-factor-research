@@ -8,7 +8,7 @@ from sophie_factor_research.panel.sources import SourceError
 from sophie_factor_research.panel.sync import format_status, last_status, register_with_sophie, sync_equity_panel
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
-Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> `backtest` with engine qlib_ls and an oos_start -> report rank IC, quintiles, legs, beta, then return after costs, with every warning.
+Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). Report rank IC, quintiles, legs, beta, then return after costs, with every warning. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
 
 ASK_BEFORE = ["equity_panel_sync"]
@@ -19,8 +19,8 @@ NEXT_QLIB = ('Next: quant_setup("build_qlib_data", dataset="sp500_bars", fundame
              '"sp500" = point-in-time members, $sector, each fundamental as $<field>).')
 
 
-def make_tools(home) -> list:
-    """home: SOPHIE's QuantHome (its data_dir holds the panel)."""
+def make_tools(home, settings=None) -> list:
+    """home: SOPHIE's QuantHome (its data_dir holds the panel); settings: SOPHIE's (the open project, for strategies)."""
     from langchain_core.tools import tool
 
     panel, sync_dir = paths(home.data_dir)
@@ -77,7 +77,94 @@ def make_tools(home) -> list:
             return f"Failed: {exc}"
         return format_report(rep)
 
-    return [equity_panel_status, equity_panel_sync, factor_report]
+    @tool
+    def factor_strategy(action: str, name: str = "", hypothesis: str = "", base: dict | None = None,
+                        variants: dict | None = None, kill: list | None = None, holdout_start: str = "",
+                        variant: str = "") -> str:
+        """A factor long/short strategy (engine qlib_ls; option strategies use option_study instead), written down
+        before it is tested and run in a fixed order. action:
+        - list: the strategies and their stage
+        - create: name, hypothesis (what should earn a spread and why), base (a qlib_ls backtest spec: engine
+          "qlib_ls", data, start, end, params with factors...), variants ({label: param overrides}, e.g.
+          {"mom": {"factors": ["mom_12_1"]}, "mom_rev": {"factors": ["mom_12_1", "rev_1m"]}}), kill (criteria for the
+          holdout's out-of-sample numbers, e.g. [{"metric": "sharpe", "op": ">", "value": 0.5}, {"metric":
+          "max_drawdown", "op": ">", "value": -0.2}]), holdout_start (nothing from here on is looked at until the holdout)
+        - in_sample: every variant to the day before holdout_start, plus a factor report on the same dates
+        - holdout: ONE `variant` over the whole period with oos_start = holdout_start; the kill criteria decide;
+          once per strategy, whatever the result
+        - report: regenerate and show STRATEGY.md (also shown in the viewer's Factors tab)
+        The record lives in the open project's strategies/<name>/ (strategy.json + STRATEGY.md)."""
+        from sophie_code.quant import runner
+        from sophie_code.quant.store import RunStore
+
+        from sophie_factor_research import strategy as fs
+        from sophie_factor_research.ls.report import run_report
+
+        if settings is None:
+            return "Error: factor strategies need SOPHIE's settings (the plugin was loaded without them)"
+        base_dir = fs.root(settings)
+        project = getattr(settings, "project", None)
+        store = RunStore(home)
+        run = lambda spec: runner.run_spec(home, spec, project=project)  # noqa: E731
+        try:
+            if action == "list":
+                rows = fs.FactorStrategy.list(base_dir)
+                rows = [r for r in rows if r["kind"] == "factor"]
+                if not rows:
+                    return f"No factor strategies in {base_dir}. Next: factor_strategy(action='create', ...)."
+                return "\n".join(f"- {r['name']} [{r['status']}] {r['hypothesis']}" for r in rows)
+            if action == "create":
+                spec = dict(base or {})
+                spec.setdefault("engine", "qlib_ls")
+                if spec["engine"] != "qlib_ls":
+                    return "Error: a factor strategy's base spec uses engine qlib_ls"
+                if any("vs" in k for k in kill or []):
+                    return 'Error: factor kill criteria compare with a value ({"metric": ..., "op": ..., "value": ...})'
+                st = fs.FactorStrategy.create(base_dir, name, hypothesis, spec, variants or {}, kill or [], holdout_start)
+                fs.write_record(st, home, store)
+                return (f"Strategy {st.data['name']} set up in {st.folder} ({len(st.data['variants'])} variant(s), holdout "
+                        f"from {holdout_start}).\nNext: factor_strategy(action='in_sample', name='{st.data['name']}').")
+            st = fs.FactorStrategy.load(base_dir, name)
+            if st.data.get("kind") != "factor":
+                return f"Error: {name} is not a factor strategy (kind {st.data.get('kind') or 'options'})"
+            if action == "in_sample":
+                ids = st.run_in_sample(run)
+                factors = sorted({f for v in st.data["variants"] for f in
+                                  (st.spec(v).get("params", {}).get("factors") or [])})
+                if factors:
+                    b = st.data["base"]
+                    from sophie_code.quant import datasets
+
+                    _, rep = run_report(home, datasets.get(home, b["data"]), {**{k: v for k, v in b.get("params", {}).items()
+                                        if k in ("market", "benchmark", "rebalance", "lag")}, "factors": factors},
+                                        b["start"], st.in_sample_end)
+                    st.data["factor_report"] = rep["id"]
+                    st.log(f"factor report {rep['id']} on {len(factors)} factor(s), in-sample")
+                    st.save()
+                out = fs.write_record(st, home, store)
+                rows = [f"- {v}: run {rid}" for v, rid in ids.items()]
+                return ("In-sample runs (to " + st.in_sample_end + "):\n" + "\n".join(rows) +
+                        f"\nRecord: {out}\nNext: compare the variants (factor_strategy(action='report', ...) shows the table), "
+                        "choose ONE, then factor_strategy(action='holdout', variant=...). The holdout runs once.")
+            if action == "holdout":
+                if not variant:
+                    return "Error: name the variant to hold out (one, chosen from the in-sample results)"
+                v = st.run_holdout(variant, run, lambda *a: None)
+                out = fs.write_record(st, home, store)
+                crit = "; ".join(f"{c['criterion']}: {'pass' if c['pass'] else 'fail'}" for c in v["criteria"])
+                return (f"Holdout {'ACCEPTED' if v['pass'] else 'REJECTED'} ({crit}). Record: {out}\n"
+                        "Next: factor_strategy(action='report') to read the whole record, and the viewer's Factors tab to walk it layer "
+                        "by layer. A new idea is a new strategy; factor strategies have no publishing step yet.")
+            if action == "report":
+                out = fs.write_record(st, home, store)
+                return out.read_text(encoding="utf-8")[:6000]
+            return "Error: action is one of list, create, in_sample, holdout, report"
+        except (fs.StudyError, ValueError, KeyError) as exc:
+            return f"Error: {exc}"
+        except RuntimeError as exc:
+            return f"Failed: {exc}"
+
+    return [equity_panel_status, equity_panel_sync, factor_report, factor_strategy]
 
 
 def _last_day(qlib_root: str) -> str:
@@ -97,4 +184,4 @@ def load(ctx):
     from sophie_code.extensions.plugins import Plugin
 
     home = QuantHome.from_settings(ctx.settings)
-    return Plugin(name="factor-research", tools=make_tools(home), ask_before=list(ASK_BEFORE), prompt=PROMPT)
+    return Plugin(name="factor-research", tools=make_tools(home, ctx.settings), ask_before=list(ASK_BEFORE), prompt=PROMPT)

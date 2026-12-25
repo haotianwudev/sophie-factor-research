@@ -1,0 +1,126 @@
+"""Factor strategies offline: the record (STRATEGY.md), the factor_strategy tool's stages with the runner and the
+factor report swapped for fakes, and the Factors tab's API."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from sophie_factor_research import plugin, strategy, viewer
+
+BASE = {"engine": "qlib_ls", "data": "sp500_qlib", "start": "2006-01-01", "end": "2026-12-23",
+        "params": {"factors": ["rev_1m"], "quantile": 0.2}}
+KILL = [{"metric": "sharpe", "op": ">", "value": 0.5}]
+M = {"ic_mean": 0.01, "ic_t": 0.9, "q5_minus_q1": 0.002, "long_leg_ann": 0.11, "short_leg_ann": 0.09, "beta": 0.1,
+     "cagr": 0.02, "sharpe": 0.3, "psr": 0.8, "max_drawdown": -0.2, "avg_turnover": 2.0}
+
+
+class FakeStore:
+    def __init__(self):
+        self.runs = {}
+
+    def get(self, rid):
+        return self.runs.get(rid)
+
+
+def _env(tmp_path, monkeypatch):
+    """A SOPHIE-like home: settings with a project, a QuantHome-like object, fake runner and report."""
+    from sophie_code.quant import runner
+
+    from sophie_factor_research.ls import report as rep_mod
+
+    home_dir = tmp_path / "home"
+    settings = SimpleNamespace(home=home_dir, project="p1")
+    qhome = SimpleNamespace(root=home_dir / "quant", data_dir=tmp_path / "big")
+    store = FakeStore()
+    calls = []
+
+    def fake_run(h, spec, project=None):
+        rid = f"{len(calls):012x}"
+        calls.append((spec, project))
+        oos = {"sharpe": 0.7, "cagr": 0.03, "total_return": 0.2, "psr": 0.9, "max_drawdown": -0.1} if spec.get("oos_start") else {}
+        rec = {"run_id": rid, "name": spec["name"], "spec": spec, "metrics": {**M, "out_of_sample": oos},
+               "warnings": ["survivors only: test"]}
+        store.runs[rid] = rec
+        return rec
+
+    def fake_report(h, ds, params, start, end, force=False):
+        out = qhome.root / "factor_reports" / "abcdefabcdef"
+        out.mkdir(parents=True, exist_ok=True)
+        rep = {"factors": {"rev_1m": {"ic_mean": 0.008, "ic_t": 0.75, "ic_hit": 0.5, "q5_minus_q1": 0.002,
+                                      "rank_autocorr": 0.01, "about": "reversal"}},
+               "start": start, "end": end, "periods": 10, "market": "sp500", "rebalance": "M", "lag": 1, "horizons": [21]}
+        (out / "report.json").write_text(json.dumps(rep))
+        return out, {**rep, "id": "abcdefabcdef"}
+
+    monkeypatch.setattr(runner, "run_spec", fake_run)
+    monkeypatch.setattr(rep_mod, "run_report", fake_report)
+    monkeypatch.setattr("sophie_code.quant.store.RunStore", lambda h: store)
+    monkeypatch.setattr("sophie_code.quant.datasets.get", lambda h, name: SimpleNamespace(name=name, path="x"))
+    tool = {t.name: t for t in plugin.make_tools(qhome, settings)}["factor_strategy"]
+    return tool, calls, store, home_dir
+
+
+def test_strategy_tool_runs_the_stages_and_writes_the_record(tmp_path, monkeypatch):
+    tool, calls, store, home_dir = _env(tmp_path, monkeypatch)
+    assert "No factor strategies" in tool.invoke({"action": "list"})
+    bad = tool.invoke({"action": "create", "name": "x1", "hypothesis": "h" * 30, "base": {**BASE, "engine": "qlib"},
+                       "kill": KILL, "holdout_start": "2020-01-01"})
+    assert bad.startswith("Error: a factor strategy's base spec uses engine qlib_ls")
+    out = tool.invoke({"action": "create", "name": "rev-test", "hypothesis": "Short-term reversal earns a spread in large caps.",
+                       "base": BASE, "variants": {"rev": {}, "rev_lowvol": {"factors": ["rev_1m", "lowvol_60"]}},
+                       "kill": KILL, "holdout_start": "2020-01-01"})
+    assert "set up" in out and "Next: factor_strategy(action='in_sample'" in out
+    folder = home_dir / "projects" / "p1" / "strategies" / "rev-test"
+    assert json.loads((folder / "strategy.json").read_text())["kind"] == "factor"
+    out = tool.invoke({"action": "in_sample", "name": "rev-test"})
+    assert "to 2019-12-31" in out and len(calls) == 2 and all(c[1] == "p1" for c in calls)
+    assert calls[1][0]["params"]["factors"] == ["rev_1m", "lowvol_60"] and calls[0][0]["end"] == "2019-12-31"
+    rec = (folder / "STRATEGY.md").read_text()
+    assert "In-sample only (2 variant(s) to 2019-12-31)" in rec and "Single-factor research, in-sample" in rec
+    assert "| rev_lowvol |" in rec and "Legs are each basket's own annual return" in rec
+    out = tool.invoke({"action": "holdout", "name": "rev-test", "variant": "rev"})
+    assert out.startswith("Holdout ACCEPTED") and calls[-1][0]["oos_start"] == "2020-01-01"
+    assert tool.invoke({"action": "holdout", "name": "rev-test", "variant": "rev_lowvol"}).startswith("Error:")
+    rec = tool.invoke({"action": "report", "name": "rev-test"})
+    for part in ("## Summary", "**Accepted** on the holdout", "## Hypothesis", "## Kill criteria", "## Data", "## Factors",
+                 "## Model", "## Filter", "## Portfolio", "## Costs and execution", "## Holdout", "| sharpe > 0.5 |",
+                 "## Warnings and caveats", "survivors only: test", "## Paper trading", "## Changelog"):
+        assert part in rec, part
+    assert "rev-test [accepted]" in tool.invoke({"action": "list"})
+
+
+def test_factors_tab_api(tmp_path, monkeypatch):
+    tool, calls, store, home_dir = _env(tmp_path, monkeypatch)
+    tool.invoke({"action": "create", "name": "rev-test", "hypothesis": "Short-term reversal earns a spread in large caps.",
+                 "base": BASE, "kill": KILL, "holdout_start": "2020-01-01"})
+    tool.invoke({"action": "in_sample", "name": "rev-test"})
+    rid = next(iter(store.runs))
+    run_dir = home_dir / "quant" / "runs" / rid
+    run_dir.mkdir(parents=True)
+    (run_dir / "report.csv").write_text("date,equity,ls_ret,long_ret,short_ret,cost,borrow,bench\n"
+                                       "2020-01-02,1000000,0,0.01,0.005,0,0,0.002\n2020-01-03,1005000,0.005,0.0,0.01,0,0,0.0\n")
+    (run_dir / "ic.csv").write_text(",rank_ic\n2020-01-31,0.05\n2021-01-29,-0.02\n")
+    (run_dir / "quantiles.csv").write_text(",Q1,Q2,Q3,Q4,Q5\n2020-01-31,0.01,0.01,0.02,0.02,0.03\n")
+    (run_dir / "periods.csv").write_text("date,trade_date,n_long,n_short,turnover,long_ret,short_ret\n2020-01-31,2020-02-03,90,90,2.0,0.01,0.0\n")
+    (run_dir / "result.json").write_text(json.dumps({"metrics": M, "notes": [], "warnings": ["w1"]}))
+    code, data = viewer.api("/api/factors", {}, home_dir, None)
+    assert code == 200 and data["strategies"][0]["id"] == "p1/rev-test" and len(data["layers"]) == 7
+    code, one = viewer.api("/api/factors/one", {"id": ["p1/rev-test"]}, home_dir, None)
+    assert code == 200 and one["strategy"]["name"] == "rev-test" and "## Summary" in one["record"]
+    assert one["report"]["factors"]["rev_1m"]["ic_mean"] == pytest.approx(0.008)
+    code, run = viewer.api("/api/factors/run", {"id": [rid]}, home_dir, None)
+    assert code == 200 and run["long"][-1][1] == pytest.approx(1.01) and run["quintiles"]["Q5"] == pytest.approx(0.03)
+    assert run["ic"][0] == ["2020-01-31", 0.05] and run["periods"][0]["n_long"] == 90
+    assert run["warnings"] == ["survivors only: test", "w1"] and run["metrics"]["cagr"] == pytest.approx(0.02)  # merged from the run store
+    assert viewer.api("/api/factors/one", {"id": ["../etc"]}, home_dir, None)[0] == 400
+    assert viewer.api("/api/factors/run", {"id": ["nothex"]}, home_dir, None)[0] == 400
+    assert viewer.api("/api/factors/one", {"id": ["p1/nope"]}, home_dir, None)[0] == 404
+
+
+def test_layer_texts_are_shared_and_complete():
+    keys = [k for k, _, _ in strategy.LAYERS]
+    assert keys == ["data", "factors", "model", "filter", "portfolio", "backtest", "paper"]
+    assert all(len(t) > 40 for _, _, t in strategy.LAYERS)

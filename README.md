@@ -36,7 +36,30 @@ wiki page about this plugin is kept current, tests never touch the network, comm
 | 1 Data and cleaning | `panel` | built (0.1.0) |
 | 2 Factors and model, 3 filter, 4 portfolio, 5 backtest | `ls` (the `qlib_ls` engine, `factor_report`) | first version (0.2.0): registry factors, equal-weight composite, membership filter, quantile dollar-neutral, costs and borrow |
 | 2-5 more: LightGBM walk-forward, liquidity / price filters, sector neutralization, the cvxpy optimizer, the pass gate | `ls` | to do (plan step 5) |
-| 6 Paper trading; the strategy record and the viewer's Strategy page | | to do |
+| The strategy record (`STRATEGY.md`) and the viewer's Factors tab | `strategy`, `viewer` | built (0.3.0) |
+| 6 Paper trading | | to do |
+
+## Strategies: the record and the Factors tab (`strategy.py`, `viewer.py`)
+
+A **factor strategy** is SOPHIE's shared study record (`sophie_code.quant.study`, the same lifecycle as option
+studies) for a `qlib_ls` spec, kept in the open project's `strategies/<name>/`:
+
+1. `factor_strategy(action="create", ...)`: hypothesis, kill criteria (on the holdout's out-of-sample numbers),
+   a base spec, variants, a holdout start. Written before anything runs.
+2. `in_sample`: every variant to the day before the holdout, plus a factor report on the same dates.
+3. `holdout`: ONE variant over the whole period with `oos_start`; scored once, whatever the result; the kill
+   criteria decide accepted or rejected.
+4. `report`: `STRATEGY.md`, regenerated after every stage from `strategy.json` and the stored runs (every number
+   with its run id): summary and verdict, hypothesis, kill criteria, data (the panel's counts and cleaning),
+   factors (formulas, in-sample single-factor table), model, filter, portfolio, costs, in-sample results per
+   variant, the holdout (whole period, out of sample, each criterion), warnings, paper trading, changelog.
+
+The viewer's **Factors** tab (`sophie_code.viewer_tabs`) lists the factor strategies of every project. One
+strategy is a strip of its layers, Data, Factors, Model, Filter, Portfolio, Backtest, Paper, each with a status
+light and one number; a layer's panel has its plain-English text (`strategy.LAYERS`, the same text as the record),
+its numbers and its charts: cleaning counts; the factor table and IC bars; IC by year; eligible stocks over time;
+quintile bars and turnover; equity with the long and short baskets and SPY, the holdout shaded, the kill criteria.
+"Record" shows `STRATEGY.md`.
 
 ## Layers 2-5: the `qlib_ls` engine and factor reports (`sophie_factor_research.ls`)
 

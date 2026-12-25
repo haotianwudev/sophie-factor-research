@@ -1,6 +1,6 @@
 [project]
 name = "sophie-factor-research"
-version = "0.2.1"
+version = "0.3.0"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"
@@ -19,6 +19,9 @@ factor = "sophie_factor_research.plugin:load"
 
 [project.entry-points."sophie_code.quant_engines"]
 qlib_ls = "sophie_factor_research.ls.engine:QlibLsEngine"
+
+[project.entry-points."sophie_code.viewer_tabs"]
+factors = "sophie_factor_research.viewer:tab"
 
 [dependency-groups]
 # Develop and test on its own: SOPHIE from GitHub, with the quant extra (datasets, engines, runner).
