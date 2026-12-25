@@ -22,7 +22,8 @@ Settings live in SOPHIE's `.env` (`SOPHIE_HOME/.env`): `SOPHIE_QUANT_DATA` (wher
 
 ## Development
 
-Tests run offline in this repo's own environment, with SOPHIE from GitHub in the dev group:
+Tests run offline in this repo's own environment, with SOPHIE from GitHub, LightGBM and cvxpy in the dev group (CI runs
+them on every push, Ubuntu and Windows):
 
 ```
 uv run pytest

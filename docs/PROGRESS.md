@@ -1,5 +1,11 @@
 # Progress (newest first)
 
+## 2026-12-24 — CI, and every test runs
+
+- The dev group adds lightgbm, scikit-learn and cvxpy, so the model and optimizer tests run here instead of
+  skipping (in production both run in qlib's environment). `.github/workflows/ci.yml`: `uv sync --group dev` and
+  `uv run pytest` on Ubuntu and Windows, every push. Verified: 26 passed, 0 skipped.
+
 ## 2026-12-24 — 0.6.0: explaining a strategy through NotebookLM (plan step 6; live check pending)
 
 - `explain.py`: `factor_strategy(action="explain")` writes `strategies/<name>/EXPLAIN.md` (the layers' texts, a
