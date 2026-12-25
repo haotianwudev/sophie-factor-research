@@ -5,6 +5,9 @@ annual variance of a weight vector both as a cvxpy expression (for the optimizer
 
 - `sample` (the default, the in-house model): the sample covariance of the last `lookback` days, shrunk `shrink`
   of the way toward each stock's own variance.
+- one per external factor set (`capm`, `ff3`, `ff5_mom`, `aqr`, `jkp_themes`; factors.py:FACTOR_SETS): a
+  time-series factor model: each stock's betas to the set's daily factor returns (the `us_factors` dataset:
+  Fama-French, AQR, JKP) over `lookback` days, covariance B F B' + D.
 - `toraniko`: a Barra-style factor model estimated by toraniko (github.com/0xfdf/toraniko) from our own panel:
   each day a cross-sectional regression of returns on market + sector + style exposures (weighted by the square root
   of market value, sectors summing to the market). Covariance = B F B' + D: B the exposures on the rebalance date, F
@@ -130,7 +133,49 @@ def toraniko(names: list, hist: pd.DataFrame, t, opts: dict, ctx: dict) -> Risk:
     return Risk(names, B.to_numpy() @ L, d, "toraniko")
 
 
-RISK_MODELS = {"sample": sample, "toraniko": toraniko}
+def timeseries(names: list, hist: pd.DataFrame, t, opts: dict, ctx: dict, columns: list[str], label: str) -> Risk:
+    """A time-series factor model on external factor returns (ctx["factor_returns"], the `us_factors` dataset):
+    each stock's betas from regressing its last `lookback` days of returns on the factors (with an intercept),
+    F the factors' covariance over the same days, D each stock's residual variance. Days without factor data are
+    left out; with under 60 such days it falls back to the sample model (labelled so in the run's report)."""
+    fac = ctx["factor_returns"].reindex(columns=columns).reindex(hist.index).dropna()
+    if len(fac) < 60:
+        rk = sample(names, hist, t, opts)
+        rk.model = f"sample (no {label} data)"
+        return rk
+    R = hist.loc[fac.index].reindex(columns=names)
+    enough = (R.notna().sum() >= 60).to_numpy()
+    X = np.column_stack([np.ones(len(fac)), fac.to_numpy()])
+    Y = R.fillna(0.0).to_numpy()
+    coef, *_ = np.linalg.lstsq(X, Y, rcond=None)
+    resid = Y - X @ coef
+    B = coef[1:].T  # stocks x factors
+    d = resid.var(axis=0, ddof=X.shape[1])
+    if (~enough).any() and enough.any():  # a short history: the typical stock's betas and residual risk
+        B[~enough] = np.median(B[enough], axis=0)
+        d[~enough] = np.median(d[enough])
+    F = np.atleast_2d(np.cov(fac.to_numpy(), rowvar=False))
+    vals, vecs = np.linalg.eigh((F + F.T) / 2)
+    L = vecs * np.sqrt(np.clip(vals, 0.0, None))
+    return Risk(names, B @ L, d, label)
+
+
+def _factor_set_model(name: str, columns: list[str]):
+    def model(names, hist, t, opts, ctx):
+        return timeseries(names, hist, t, opts, ctx, columns, name)
+    model.__doc__ = f"time-series factor model on the {name} factor set"
+    return model
+
+
+try:
+    from .factors import FACTOR_SETS  # imported as a package (tests)
+except ImportError:
+    from factors import FACTOR_SETS  # the worker script
+
+RISK_MODELS = {"sample": sample, "toraniko": toraniko,
+               **{n: _factor_set_model(n, fs["columns"]) for n, fs in FACTOR_SETS.items()}}
+# the models that need the us_factors dataset
+EXTERNAL = set(FACTOR_SETS)
 
 
 def bias(held: dict, fwd: pd.DataFrame, forecasts: dict, days: dict) -> dict | None:

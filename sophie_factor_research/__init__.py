@@ -11,4 +11,4 @@ Runs inside SOPHIE (sophie-code, quant extra): it imports SOPHIE's modules but d
 sophie-code package; installed as sophie-code's `factor` extra and found through entry points.
 """
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"

@@ -10,6 +10,7 @@ job.json (written by sophie_factor_research.ls.engine):
     mode ("backtest" | "report"), provider_uri, market, benchmark, start, end, oos_start, factors [names],
     filters {name: threshold | false}, neutralize ("none" | "sector"), model ("composite" | "ic_weighted" | "lgbm"),
     train_years, ic_lookback, builder ("quantile" | "optimizer"), sector_neutral, optimizer {...},
+    factor_returns (the us_factors Parquet, or null), attribution [factor set names],
     rebalance (M | W), lag, quantile, cost_bps, borrow_bps, horizons [days, report mode], workdir
 
 backtest writes: report.csv (daily equity and legs), periods.csv (per rebalance), ic.csv, quantiles.csv,
@@ -88,6 +89,16 @@ def load(job: dict) -> dict:
             "sector": _wide(raw, "sector") if "sector" in raw.columns else None}
 
 
+def load_factor_returns(job: dict) -> pd.DataFrame | None:
+    """The us_factors dataset (daily decimal factor returns, index = date) when the job has it, else None."""
+    path = job.get("factor_returns")
+    if not path:
+        return None
+    df = pd.read_parquet(path)
+    df["date"] = pd.to_datetime(df["date"])
+    return df.set_index("date").sort_index()
+
+
 def toraniko_estimate(job: dict, data: dict, rets: pd.DataFrame) -> dict:
     """The toraniko factor model's daily factor returns and residuals over the whole run, from the folder's style
     factors (exposure_factors), sectors and market value (from `size` = log market value; equal weights without it)."""
@@ -159,6 +170,7 @@ def run_backtest(job: dict, out: Path) -> None:
     sector_t = data["sector"].loc[sig["dates"]] if data["sector"] is not None else None
     rets = close.pct_change(fill_method=None)
     opt_reports, fallbacks = [], 0
+    fac = load_factor_returns(job)
     risk_ctx, forecasts = {}, {}  # risk models' shared estimates; {model: {t: forecast annual variance of the book}}
 
     if job.get("builder") == "optimizer":
@@ -173,6 +185,10 @@ def run_backtest(job: dict, out: Path) -> None:
         graded = ["sample"] if o["risk_model"] == "sample" else [o["risk_model"], "sample"]
         if o["risk_model"] == "toraniko":
             risk_ctx["toraniko"] = toraniko_estimate(job, data, rets)
+        if o["risk_model"] in riskmodel.EXTERNAL:
+            if fac is None:
+                raise SystemExit(f"risk_model {o['risk_model']} needs the us_factors dataset (factor_data_sync)")
+            risk_ctx["factor_returns"] = fac
 
         def build(t, d0, prev):
             nonlocal fallbacks
@@ -251,6 +267,17 @@ def run_backtest(job: dict, out: Path) -> None:
         days = {t: pos[d1] - pos[d0] for t, d0, d1 in windows}
         m["risk_check"] = {k: riskmodel.bias(held, sig["fwd"], f, days) for k, f in forecasts.items()}
         m["risk_model"] = next(iter(forecasts))
+    if fac is not None and job.get("attribution"):
+        import attribution as attr
+        from factors import FACTOR_SETS
+
+        oos = pd.Timestamp(job["oos_start"]) if job.get("oos_start") else None
+        m["attribution"] = {}
+        for name in job["attribution"]:
+            cols = FACTOR_SETS[name]["columns"]
+            m["attribution"][name] = {
+                "all": attr.attribute(daily["ls_ret"], fac, cols),
+                "oos": attr.attribute(daily["ls_ret"][daily.index >= oos], fac, cols) if oos is not None else None}
     m["gate"] = lsmath.gate(m, daily["ls_ret"], daily["bench"] if bench is not None else None, job.get("oos_start"))
     ex = lsmath.exposures(held, sig["style"]) if sig["style"] else pd.DataFrame()
     if len(ex):
@@ -285,6 +312,19 @@ def run_backtest(job: dict, out: Path) -> None:
         if abs(v) >= 0.25 and top not in job["factors"]:
             warns.append(f"the book's largest exposure is {top} ({v:+.2f}), which is not one of its factors: the result "
                          f"may be a {top} bet more than the strategy's own signal")
+    for name, parts in (m.get("attribution") or {}).items():
+        import attribution as attr
+
+        for part, a in parts.items():
+            if a:
+                notes.append(("out of sample " if part == "oos" else "") + attr.summary_line(name, a))
+    att = m.get("attribution") or {}
+    raw, multi = (att.get("capm") or {}).get("all"), next((att[n]["all"] for n in att if n != "capm" and att[n].get("all")), None)
+    if raw and multi and raw["alpha_t"] >= 2 and multi["alpha_t"] < 2:
+        big = max(multi["betas"].items(), key=lambda kv: abs(kv[1]["contrib_ann"]))
+        warns.append(f"known factors explain the return: alpha t {raw['alpha_t']:.1f} against the market alone, "
+                     f"{multi['alpha_t']:.1f} against {next(n for n in att if n != 'capm' and att[n].get('all'))} "
+                     f"(largest contribution: {big[0]} {big[1]['contrib_ann']:+.1%} a year)")
     for k, b in (m.get("risk_check") or {}).items():
         if b:
             notes.append(f"risk model {k}: bias statistic {b['bias']:.2f} over {b['rebalances']} rebalances "

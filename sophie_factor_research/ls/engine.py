@@ -17,19 +17,20 @@ from pathlib import Path
 from sophie_code.quant.engines import EngineResult
 from sophie_code.quant.engines.isolated import IsolatedEngine
 
-from sophie_factor_research.ls.worker.factors import DEFAULT_FACTORS, EXPOSURE_FACTORS, FACTORS
+from sophie_factor_research.ls.worker.factors import DEFAULT_ATTRIBUTION, DEFAULT_FACTORS, EXPOSURE_FACTORS, FACTOR_SETS, FACTORS
 from sophie_factor_research.ls.worker.filters import FILTERS
 
 WORKER = Path(__file__).resolve().parent / "worker" / "main.py"
 KNOWN = {"market", "benchmark", "factors", "rebalance", "lag", "quantile", "cost_bps", "borrow_bps", "account",
          "kernels", "timeout", "filters", "neutralize", "model", "train_years", "ic_lookback", "seed", "builder",
-         "sector_neutral", "optimizer"}
+         "sector_neutral", "optimizer", "attribution"}
 MODELS = ("composite", "ic_weighted", "lgbm")
 BUILDERS = ("quantile", "optimizer")
 OPTIMIZER_KEYS = {"risk_aversion", "turnover_penalty", "gross", "max_weight", "max_beta", "max_sector", "lookback", "shrink",
                   "risk_model"}
-RISK_MODELS = ("sample", "toraniko")  # ls/worker/riskmodel.py:RISK_MODELS
-VERSION = 6  # bump when a change moves results (2: filters on; 3: gate on SOPHIE's OOS Sharpe; 4: exposures; 5: risk_aversion 200; 6: risk models + bias check)
+RISK_MODELS = ("sample", "toraniko", *FACTOR_SETS)  # ls/worker/riskmodel.py:RISK_MODELS
+FACTOR_DATA = "us_factors"  # the external factor returns (sophie_factor_research/external.py)
+VERSION = 7  # bump when a change moves results (2: filters on; 3: gate on SOPHIE's OOS Sharpe; 4: exposures; 5: risk_aversion 200; 6: risk models + bias check; 7: factor attribution)
 
 GUIDE = """## qlib_ls engine (factor long/short, sophie-factor-research)
 
@@ -53,11 +54,18 @@ layer by layer:
    sector + style factor returns from the folder's own size/momentum/volatility/reversal/ep/bm, covariance B F B' + D).
    Every optimizer run reports `risk_check`: the bias statistic of its model (std of each month's return over its
    forecast volatility; 1 = calibrated, above = risk under-forecast); with `toraniko` the sample model is graded on
-   the same books too, so one run compares the two.
+   the same books too, so one run compares the two. With the `us_factors` dataset registered (factor_data_sync), a
+   factor set is a risk model too: `capm`, `ff3`, `ff5_mom`, `aqr`, `jkp_themes` (each stock's betas to those daily
+   factor returns over `lookback` days; covariance B F B' + D).
 5. **Backtest:** signal at the close of the last trading day of each month (or week); trade `lag` day(s) later
    at the close; hold with drift; costs per side traded and borrow on the short leg. `metrics.gate` is the pass
    checklist: rank IC t > 2, out-of-sample Sharpe > 0.5, out-of-sample |beta| < 0.2, at least 3 years out of
    sample (needs `oos_start`); a study's kill criteria still decide.
+6. **Attribution** (with `us_factors`): the book's daily return regressed on each factor set in `attribution`
+   (default ["capm", "ff5_mom"]; `false` turns it off), whole run and out of sample: alpha a year with its
+   Newey-West t, R2, each factor's beta, t and contribution a year. A warning when the market alone leaves an alpha
+   (t >= 2) that the larger set explains away. Sets: {sets}. Each source's last day is in the dataset's description
+   (datasets("describe", "us_factors")): a run past it is attributed over the days it covers.
 
 params:
 - `market` ("sp500"): instrument list; `benchmark` ("SPY"): for beta and context
@@ -107,16 +115,32 @@ class QlibLsEngine(IsolatedEngine):
 
     def guide(self) -> str:
         filt = "; ".join(f"`{n}` {f['op']} {f['default']} ({f['about']})" for n, f in FILTERS.items())
-        return GUIDE.format(defaults=", ".join(DEFAULT_FACTORS), filters=filt)
+        sets = "; ".join(f"`{n}` {fs['about']}" for n, fs in FACTOR_SETS.items())
+        return GUIDE.format(defaults=", ".join(DEFAULT_FACTORS), filters=filt, sets=sets)
 
     def check(self, spec, ds) -> tuple[list[str], list[str]]:
-        return check_params(spec.params, Path(ds.path), spec.start, spec.end, self.available(), oos_start=spec.oos_start)
+        return check_params(spec.params, Path(ds.path), spec.start, spec.end, self.available(), oos_start=spec.oos_start,
+                            factor_data=self.factor_data() is not None)
+
+    def factor_data(self) -> str | None:
+        """The us_factors Parquet's path when the dataset is registered, else None."""
+        if not self.home:
+            return None
+        from sophie_code.quant import datasets
+
+        try:
+            return datasets.get(self.home, FACTOR_DATA).path
+        except Exception:  # noqa: BLE001 - not registered (or the registry is unreadable): no attribution
+            return None
 
     def run(self, spec, ds, workdir: Path) -> EngineResult:
         import pandas as pd
 
         job = job_for(spec.params, Path(ds.path), spec.start, spec.end, mode="backtest", oos_start=spec.oos_start)
         job["exposure_factors"] = exposure_factors(Path(ds.path))
+        job["factor_returns"] = self.factor_data()
+        att = spec.params.get("attribution", DEFAULT_ATTRIBUTION)
+        job["attribution"] = list(att) if att and job["factor_returns"] else []
         self.run_worker(job, workdir, timeout=int(spec.params.get("timeout", 1800)))
         daily = pd.read_csv(workdir / "report.csv", index_col=0, parse_dates=True)
         result = json.loads((workdir / "result.json").read_text())
@@ -179,7 +203,7 @@ def job_for(p: dict, root: Path, start, end, mode: str, oos_start=None) -> dict:
 
 
 def check_params(p: dict, root: Path, start, end, available=(True, ""), report: bool = False,
-                 oos_start=None) -> tuple[list[str], list[str]]:
+                 oos_start=None, factor_data: bool | None = None) -> tuple[list[str], list[str]]:
     """Errors and warnings for a qlib_ls spec (or a factor report) against a qlib folder."""
     errors, warns = [], []
     ok, why = available
@@ -240,6 +264,13 @@ def check_params(p: dict, root: Path, start, end, available=(True, ""), report: 
         warns.append(f"risk_model {rm} is used only by builder optimizer")
     elif rm == "toraniko" and have is not None and not exposure_factors(root):
         errors.append(f"risk_model toraniko needs style factors ({', '.join(EXPOSURE_FACTORS)}); {root.name} has fields for none")
+    if rm in FACTOR_SETS and factor_data is False:
+        errors.append(f"risk_model {rm} needs the {FACTOR_DATA} dataset: run factor_data_sync first")
+    att = p.get("attribution", DEFAULT_ATTRIBUTION)
+    if att not in (False, None) and (not isinstance(att, list) or set(att) - set(FACTOR_SETS)):
+        errors.append(f"attribution must be false or a list of factor sets: {', '.join(FACTOR_SETS)}")
+    elif att and factor_data is False and "attribution" in p:
+        warns.append(f"no {FACTOR_DATA} dataset: no attribution (factor_data_sync builds it)")
     from sophie_factor_research.ls.worker.filters import resolve
 
     wants_sector = (p.get("neutralize") == "sector" or p.get("sector_neutral") or p.get("builder") == "optimizer"

@@ -8,7 +8,7 @@ from sophie_factor_research.panel.sources import SourceError
 from sophie_factor_research.panel.sync import format_status, last_status, rebuild_qlib, register_with_sophie, sync_equity_panel
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
-Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate. The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
+Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate, and the factor attribution (alpha after Fama-French + momentum; `factor_data_sync` builds its data once). The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
 
 ASK_BEFORE = ["equity_panel_sync"]
@@ -51,6 +51,24 @@ def make_tools(home, settings=None) -> list:
             return (f"{format_status(m)}\nRegistered datasets: {', '.join(names)}.\n{rebuild_qlib(home)}\n"
                     "Next: rerun what needs the new days (a backtest's cache is keyed by the data, so it recomputes).")
         return f"{format_status(m)}\nRegistered datasets: {', '.join(names)}.\n{NEXT_QLIB}"
+
+    @tool
+    def factor_data_sync(status_only: bool = False) -> str:
+        """Build (or refresh) the `us_factors` dataset from the free factor files already on disk (Ken French FF5 +
+        momentum, AQR QMJ/BAB, the JKP themes; SOPHIE_QUANT_DATA/external_factors, no network) and register it.
+        qlib_ls backtests then attribute the book to known factors (`attribution`) and can use a factor set as the
+        optimizer's risk model. status_only=True: what the dataset holds, each column's last day."""
+        from sophie_factor_research import external
+
+        if status_only:
+            return external.status(home)
+        try:
+            m = external.build(external.source_dir(home), log=lambda *_: None)
+        except FileNotFoundError as exc:
+            return f"Failed: {exc}\nNext: tell the user which files are missing; downloading them is a manual step."
+        external.register(home, m)
+        return (external.status(home) + "\nNext: backtests with engine qlib_ls now report `attribution` (capm, ff5_mom by "
+                "default); a factor set (capm, ff3, ff5_mom, aqr, jkp_themes) can be the optimizer's risk_model.")
 
     @tool
     def factor_report(factors: list[str] | None = None, data: str = "sp500_qlib", start: str = "2006-01-01",
@@ -218,7 +236,7 @@ def make_tools(home, settings=None) -> list:
         except RuntimeError as exc:
             return f"Failed: {exc}"
 
-    return [equity_panel_status, equity_panel_sync, factor_report, factor_strategy]
+    return [equity_panel_status, equity_panel_sync, factor_data_sync, factor_report, factor_strategy]
 
 
 def _last_day(qlib_root: str) -> str:

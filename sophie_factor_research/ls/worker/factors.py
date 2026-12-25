@@ -41,3 +41,19 @@ DEFAULT_FACTORS = ["mom_12_1", "rev_1m", "lowvol_60", "max_21"]
 # The style factors every backtest measures the book's exposure to (what it really bets on), when the qlib folder has
 # their fields: market value, momentum, volatility, short-term reversal, earnings yield, book-to-market.
 EXPOSURE_FACTORS = ["size", "mom_12_1", "lowvol_60", "rev_1m", "ep", "bm"]
+
+# External factor returns (the `us_factors` dataset, sophie_factor_research/external.py): named sets of its columns,
+# used by a backtest's attribution (`attribution`) and as time-series risk models (`optimizer.risk_model`).
+JKP_THEMES = ["accruals", "debt_issuance", "investment", "low_leverage", "low_risk", "momentum", "profit_growth",
+              "profitability", "quality", "seasonality", "short_term_reversal", "size", "value"]
+FACTOR_SETS: dict[str, dict] = {
+    "capm": {"columns": ["mkt_rf"], "about": "the market (Fama-French Mkt-RF)"},
+    "ff3": {"columns": ["mkt_rf", "smb", "hml"], "about": "Fama-French 3: market, size, value"},
+    "ff5_mom": {"columns": ["mkt_rf", "smb", "hml", "rmw", "cma", "mom"],
+                "about": "Fama-French 5 + momentum: market, size, value, profitability, investment, momentum"},
+    "aqr": {"columns": ["mkt_rf", "smb", "hml", "mom", "qmj", "bab"],
+            "about": "FF3 + momentum + AQR quality-minus-junk and betting-against-beta"},
+    "jkp_themes": {"columns": ["mkt_rf"] + [f"jkp_{t}" for t in JKP_THEMES],
+                   "about": "market + the 13 JKP themes (Jensen-Kelly-Pedersen; data to 2025-12-31)"},
+}
+DEFAULT_ATTRIBUTION = ["capm", "ff5_mom"]

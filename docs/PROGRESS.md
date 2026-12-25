@@ -1,5 +1,30 @@
 # Progress (newest first)
 
+## 2026-12-25 — 0.10.0: external factors (Fama-French, AQR, JKP) as a dataset; attribution; factor-set risk models
+
+**What changed**
+- **`us_factors` dataset** (`external.py`, tool `factor_data_sync`, CLI `python -m sophie_factor_research.external`):
+  the free files already in D:\sophie-data\external_factors become one daily Parquet (decimal returns, 22 columns:
+  mkt_rf smb hml rmw cma rf mom from Ken French to 2026-10-30; qmj bab from AQR's USA column to 2026-09/10; 13
+  jkp_* themes to 2025-12-31), registered as a `series` dataset with a manifest of each column's span. No network.
+- **Factor sets** (`factors.py:FACTOR_SETS`): capm, ff3, ff5_mom, aqr, jkp_themes.
+- **Attribution** (`ls/worker/attribution.py`): every qlib_ls backtest with the dataset regresses its daily return on
+  each set in `attribution` (default capm + ff5_mom), whole run and out of sample, Newey-West t (5 lags); notes
+  name the alpha and the largest loadings; a warning when the market-only alpha (t >= 2) vanishes after the
+  larger set. engine VERSION 7.
+- **Factor sets as risk models:** `optimizer.risk_model` = any set (time-series betas over `lookback`, B F B' + D;
+  falls back to the sample model, labelled, with under 60 days of factor data).
+
+**Results**
+- ep-books (run 180b1aaff51b, the holdout spec): alpha out of sample 6.2% (t 2.8) vs the market, 5.8% (t 2.7) after
+  ff5_mom, 5.9% (t 2.7) after aqr, 4.7% (t 2.4) after jkp_themes (to 2025); loadings rmw +0.13 (t 7.5), smb +0.09,
+  hml +0.05, mom -0.05; JKP value +0.73 (t 11). The edge is not just known factors.
+- Risk models, ep optimizer 2011-2020 in sample: bias ff5_mom 1.28 (run 5e3bde73e81b), jkp_themes 1.23
+  (5ce6f75ed952), toraniko 1.43, sample 1.07-1.12. Every factor model under-forecasts on optimized books.
+
+**Verified:** 38 tests (new: Ken French parsing, attribution recovers planted betas and alpha, the factor-set risk
+model and its fallback, spec checks); dataset built and registered (10 s); the three live runs above.
+
 ## 2026-12-25 — 0.9.0: risk models for the optimizer (toraniko) and the bias check
 
 **What changed**

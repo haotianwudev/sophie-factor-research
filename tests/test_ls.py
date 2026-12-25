@@ -404,3 +404,69 @@ def test_check_params_risk_model(tmp_path):
     _, warns = ls_engine.check_params({"optimizer": {"risk_model": "toraniko"}, "filters": {"has_sector": False}},
                                       root, "2020-01-01", "2021-01-01")
     assert any("only by builder optimizer" in w for w in warns)
+
+
+def _kf_csv(path, header, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("This file was created by CRSP.\n\n" + header + "\n" + "\n".join(rows) + "\n\nCopyright 2026\n",
+                    encoding="latin-1")
+
+
+def test_external_factors_build(tmp_path):
+    from sophie_factor_research import external
+
+    days = pd.bdate_range("2020-01-01", periods=5)
+    _kf_csv(tmp_path / next(k for k in external.KF if "5_Factors" in k), ",Mkt-RF,SMB,HML,RMW,CMA,RF",
+            [f"{d:%Y%m%d},   1.00,  -0.50,  0.25,  0.10,  0.00,  0.01" for d in days])
+    _kf_csv(tmp_path / next(k for k in external.KF if "Momentum" in k), ",Mom", [f"{d:%Y%m%d},  2.00" for d in days[1:]])
+    m = external.build(tmp_path, log=lambda *_: None)
+    df = pd.read_parquet(m["file"]).set_index("date")
+    assert list(df.columns) == ["mkt_rf", "smb", "hml", "rmw", "cma", "rf", "mom"] and len(df) == 5
+    assert df["mkt_rf"].iloc[0] == pytest.approx(0.01) and np.isnan(df["mom"].iloc[0]) and df["mom"].iloc[1] == pytest.approx(0.02)
+    assert m["columns"]["mom"][0] == str(days[1].date()) and len(m["skipped"]) == 3  # 2 AQR + JKP missing
+
+
+def test_attribution_recovers_planted_betas():
+    from sophie_factor_research.ls.worker import attribution
+
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2015-01-01", periods=1500)
+    fac = pd.DataFrame(rng.normal(0.0003, 0.01, (1500, 3)), index=idx, columns=["mkt_rf", "smb", "hml"])
+    ret = 0.0004 + 0.2 * fac["mkt_rf"] - 0.5 * fac["smb"] + rng.normal(0, 0.003, 1500)
+    a = attribution.attribute(pd.Series(ret, index=idx), fac, ["mkt_rf", "smb", "hml"])
+    assert a["betas"]["mkt_rf"]["beta"] == pytest.approx(0.2, abs=0.03) and a["betas"]["smb"]["beta"] == pytest.approx(-0.5, abs=0.03)
+    assert abs(a["betas"]["hml"]["t"]) < 3 and a["alpha_t"] > 3 and a["alpha_ann"] == pytest.approx(0.1, abs=0.03)
+    assert "alpha" in attribution.summary_line("ff3", a)
+    assert attribution.attribute(pd.Series(ret, index=idx).iloc[:50], fac, ["mkt_rf"]) is None
+
+
+def test_factor_set_risk_model():
+    pytest.importorskip("cvxpy")
+    from sophie_factor_research.ls.worker import optimizer, riskmodel
+
+    rng = np.random.default_rng(6)
+    idx = pd.bdate_range("2019-01-01", periods=300)
+    fac = pd.DataFrame(rng.normal(0, 0.01, (300, 6)), index=idx, columns=["mkt_rf", "smb", "hml", "rmw", "cma", "mom"])
+    names = [f"S{i:02d}" for i in range(50)]
+    betas = rng.normal(1, 0.3, 50)
+    rets = pd.DataFrame(np.outer(fac["mkt_rf"], betas) + rng.normal(0, 0.01, (300, 50)), index=idx, columns=names)
+    o = {**optimizer.DEFAULTS, "risk_model": "ff5_mom"}
+    rk = riskmodel.RISK_MODELS["ff5_mom"](names, rets.iloc[-252:], idx[-1], o, {"factor_returns": fac})
+    w = pd.Series(1 / 50, index=names)
+    assert rk.model == "ff5_mom" and 0.7 < rk.var(w) / float(252 * (rets.iloc[-252:] @ w).var()) < 1.3
+    stale = riskmodel.RISK_MODELS["capm"](names, rets.iloc[-252:], idx[-1], o, {"factor_returns": fac.iloc[:10]})
+    assert stale.model.startswith("sample (no capm")
+    wt, rep = optimizer.optimize(pd.Series(np.linspace(-1, 1, 50), index=names), rets.iloc[-252:], None, None, None, o, rk)
+    assert rep["status"].startswith("optimal") and rep["risk_model"] == "ff5_mom"
+
+
+def test_check_params_attribution(tmp_path):
+    root = _qlib_root(tmp_path, fields=("close", "factor", "volume"))
+    base = {"filters": {"has_sector": False}}
+    errors, _ = ls_engine.check_params({**base, "attribution": ["ff9"]}, root, "2020-01-01", "2021-01-01")
+    assert any("attribution must be" in e for e in errors)
+    errors, _ = ls_engine.check_params({**base, "builder": "optimizer", "optimizer": {"risk_model": "ff5_mom"}}, root,
+                                       "2020-01-01", "2021-01-01", factor_data=False)
+    assert any("needs the us_factors dataset" in e for e in errors)
+    errors, _ = ls_engine.check_params({**base, "attribution": False}, root, "2020-01-01", "2021-01-01", factor_data=False)
+    assert not any("attribution" in e for e in errors)

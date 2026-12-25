@@ -94,6 +94,7 @@ ls/worker/lsmath.py    pandas/numpy only: clip + rank, sector demeaning, composi
                        sector-neutral), the weights-based simulation, the pass gate
 ls/worker/models.py    LightGBM retrained year by year on the years before (labels overlapping the test year purged)
 ls/worker/optimizer.py cvxpy: score vs annual variance and turnover; dollar-neutral, gross, per-name, beta, sector limits
+ls/worker/attribution.py the book's return on external factor sets (Newey-West t), alpha after known factors
 ls/worker/riskmodel.py risk models for the optimizer (sample covariance; toraniko's Barra-style factor model) and the
                        bias statistic that grades them
 ls/worker/main.py      runs in qlib's environment: loads the factors and prices with qlib, then lsmath
@@ -111,16 +112,27 @@ windows line up; a real factor's IC is measured on the window the portfolio earn
 (dollar-neutral, gross 2x), or the cvxpy optimizer (risk aversion 200 by default: about 150 names, the beta limit rarely
 binding); costs 5 bp per side of every dollar traded, borrow 50 bp a year on the short leg.
 
+**External factors and attribution (`external.py`, `ls/worker/attribution.py`):** `factor_data_sync` (or
+`python -m sophie_factor_research.external`) turns the free factor files already on disk (D:\sophie-data\external_factors:
+Ken French FF5 + momentum, AQR QMJ/BAB, the 13 JKP themes; no network) into one daily Parquet registered as the
+`us_factors` series dataset. Every qlib_ls backtest then regresses its daily return on the factor sets in
+`attribution` (default capm and ff5_mom; also ff3, aqr, jkp_themes; `false` = off), whole run and out of sample:
+alpha a year with a Newey-West t, R2, each factor's beta, t and contribution. A warning when an alpha against the
+market alone disappears against the larger set. ep-books (holdout 2021-2026): alpha 6.2% (t 2.8) against the market,
+5.8% (t 2.7) after FF5 + momentum, 4.7% (t 2.4) after the JKP themes; it loads on profitability (rmw t 7.5),
+small size and value, and against momentum.
+
 **Risk models (`optimizer.risk_model`):** `sample` (default: a year's sample covariance shrunk halfway to the diagonal)
-or `toraniko` (a Barra-style factor model from [toraniko](https://github.com/0xfdf/toraniko): daily market + sector +
+, a factor set from `us_factors` (`capm`, `ff3`, `ff5_mom`, `aqr`, `jkp_themes`: each stock's
+betas to those factor returns over a year, B F B' + D) or `toraniko` (a Barra-style factor model from [toraniko](https://github.com/0xfdf/toraniko): daily market + sector +
 style factor returns estimated from the panel's own size, momentum, volatility, reversal, ep and bm; covariance
 B F B' + D). Every optimizer run reports `risk_check`, the bias statistic (the std of each month's return over its
 forecast volatility: 1 is calibrated, above 1 the model under-forecasts risk); a `toraniko` run grades the sample
 model on the same books, so one run compares both. toraniko runs in qlib's environment and is installed there
 without its numpy 1.26 pin: `uv pip install --python <SOPHIE_HOME>/quant/envs/qlib/Scripts/python.exe polars` then
 `... --no-deps toraniko==1.1.1`. First comparison (ep optimizer, 2011-2020, in sample): the sample model is
-calibrated (bias 1.12), toraniko under-forecasts (1.43) and its book was riskier (vol 5.5% vs 4.5%); default stays
-`sample`.
+calibrated (bias 1.12), every factor model under-forecasts: ff5_mom 1.28, jkp_themes 1.23, toraniko 1.43 (the
+optimizer piles into what a factor model calls low risk); default stays `sample`.
 
 **What the book bets on:** every backtest reports its exposures to six style factors (size, momentum, volatility,
 reversal, earnings yield, book-to-market, when the folder has their fields): the long basket's mean rank minus the
