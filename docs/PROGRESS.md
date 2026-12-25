@@ -1,5 +1,31 @@
 # Progress (newest first)
 
+## 2026-12-25 — 0.8.0: other markets (a China A-share example); reports rank the backtest's universe
+
+**What changed**
+- **Any qlib folder:** a strategy on a dataset other than the panel's (`strategy.on_panel`) gets its own Data text
+  (`OTHER_DATA` + the dataset's description) in the record and the Factors tab, never the S&P panel's manifest. A
+  folder without `$sector` (`ls.engine.has_sectors`) turns the `has_sector` filter off and refuses sector
+  neutralizing, sector-neutral quantiles and the optimizer. backtest_guide has an "Other markets" part (China:
+  csi300 / SH000300, `$volume` in lots so `min_dollar_vol` 500000 = 50 million yuan, costs, no single-stock shorts).
+- **Memory:** the worker loads only the market's members in the period and the benchmark (it loaded every
+  instrument: 6,183 in the China folder, which ran the machine out of memory). Same stocks on the panel: US
+  results unchanged.
+- **Fixed: reports ranked another universe.** `factor_report` and `in_sample`'s report did not pass the strategy's
+  filters (or neutralize), so they used the defaults; on the panel those matched the specs used so far, but on the
+  China folder (other units) about 6 stocks passed and the ICs were noise (0.27-0.30). Both pass them now, the tool
+  takes `benchmark`, `filters` and `neutralize`, and a report with under 30 stocks per date warns.
+- **The China example** (project `cn-factor-ls`, dataset `cn_qlib` = chenditc/investment_data release 2026-12-21 in
+  D:\sophie-data\qlib\cn_qlib): SOPHIE ran `csi300-price` by the protocol. In-sample report (7109634631e9,
+  2010-2020, ~185 stocks a date): lowvol_60 IC 0.063 t 2.7, max_21 0.046 t 2.2, mom_12_1 0.047 t 2.1, rev_1m 0.032
+  t 1.5, illiq_21 and dollar_vol ~0. Holdout (rev_1m + lowvol_60 + max_21, run 082df7e24312): rank IC 0.071 t 4.2
+  but beta -0.45 to SH000300, turnover 2.45, out-of-sample CAGR -5.5%, Sharpe -0.13, max drawdown -69%: rejected.
+  Her factor choice came from the broken report (rev_1m would not have passed); the record's changelog says so.
+- Skill: pass the strategy's market/benchmark/filters to `factor_report`; a section on other markets.
+
+**Verified:** 30 tests (new: a folder without sectors; a strategy on another dataset); worker load on csi300
+2010-2026 0.38 GB, 33 s; the Factors tab shows the China strategy's own data, no page errors.
+
 ## 2026-12-25 — 0.7.0: exposures, the selection's Deflated Sharpe, optimizer defaults, the protocol skill, one-command refresh
 
 **What changed**

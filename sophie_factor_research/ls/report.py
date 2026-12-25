@@ -35,6 +35,9 @@ def run_report(home, ds, params: dict, start: str, end: str, force: bool = False
         out.mkdir(parents=True, exist_ok=True)
         eng.run_worker(job, out, timeout=int(params.get("timeout", 1800)))
     rep = json.loads(done.read_text())
+    if rep.get("eligible_avg") is not None and rep["eligible_avg"] < 30:
+        warns.append(f"only {rep['eligible_avg']:.0f} stocks pass the filters on an average date: ICs and quintiles "
+                     "on so few names are noise; check the filters (their units differ by market, see backtest_guide)")
     rep["warnings"] = warns
     rep["id"] = out.name
     return out, rep

@@ -12,7 +12,9 @@ fundamental factors from 2011). **Survivors only**: about 400 delisted members h
 ## The order (do not skip or reorder)
 1. `equity_panel_status`: is the panel current (last date, fundamentals rows)? If stale, ask before `equity_panel_sync`.
 2. `factor_report` on the candidate factors, on the in-sample years only (end the day before the planned holdout).
-   Keep factors with |rank IC| >= 0.02 and t >= 2; note the most correlated pairs.
+   Pass the strategy's own `market`, `benchmark` and `filters` (else it ranks another universe), and check the
+   stocks per date it reports: under 30 the ICs are noise. Keep factors with |rank IC| >= 0.02 and t >= 2; note
+   the most correlated pairs.
 3. `factor_strategy(action="create")`: write the hypothesis (what should earn a spread and why), kill criteria
    (defaults: sharpe > 0.5, max_drawdown > -0.25), variants, holdout start. Nothing runs before this.
 4. `in_sample`; optional `walk_forward` with a small grid (is the choice stable across windows?).
@@ -27,6 +29,11 @@ fundamental factors from 2011). **Survivors only**: about 400 delisted members h
   result may be that bet, not the signal.
 - The selection's **Deflated Sharpe** (holdout reply): under 0.95 the in-sample pick may be luck of choosing.
 - The pass gate's four checks, and every warning the tools return.
+
+## Another market (e.g. China A-shares, dataset `cn_qlib`)
+Skip step 1 (no panel). Read backtest_guide's "Other markets": the market and benchmark names, price factors only,
+filters in the folder's own units, higher costs, and whether shorting single stocks is possible there (in China it
+mostly is not since 2024: report the long leg against the benchmark as the tradable part).
 
 ## Never
 - Tune on the holdout years, or rerun the holdout.

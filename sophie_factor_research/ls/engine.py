@@ -63,6 +63,15 @@ beta (near 0?), then return after costs. `long_leg_ann` and `short_leg_ann` are 
 earns long minus short, so the short side "works" when its stocks fall (short_leg_ann below the benchmark's). The panel is survivors only: the short side
 misses the stocks that later failed, so every short-leg number is flattered.
 
+Other markets: any qlib folder registered with `dataset_add(role="qlib")` works; set `market` and `benchmark` to
+names in it. China A-shares (the community `cn_qlib` folder, chenditc/investment_data): `market` csi300 / csi500 /
+csi800, `benchmark` "SH000300"; membership is point in time and keeps delisted stocks. Only price factors (no
+fundamentals or sectors there, so no `neutralize`, `sector_neutral`, `has_sector` or `optimizer`). Its `$volume` is
+in lots of 100 shares, so `$close * $volume` is in hundreds of yuan: `min_dollar_vol` 500000 means 50 million yuan a
+day. Costs are higher (stamp duty 5 bp on sells, about `cost_bps` 15) and single-stock shorting is mostly
+unavailable since 2024 (securities refinancing suspended): read the short leg as a research spread, the long leg
+against the benchmark (an index-futures hedge) as the tradable part.
+
 Example:
 ```json
 {{"name": "mom+rev+lowvol monthly", "engine": "qlib_ls", "data": "sp500_qlib", "start": "2006-01-01",
@@ -135,9 +144,20 @@ def rescore_gate(gate: dict, equity, oos_start: str) -> dict:
     return gate
 
 
+def has_sectors(root: Path) -> bool:
+    """Whether the qlib folder has a `$sector` field (the panel's does; a downloaded China folder does not)."""
+    try:
+        return "sector" in json.loads((root / "sophie_build.json").read_text()).get("fields", [])
+    except (OSError, ValueError):
+        return any((d / "sector.day.bin").is_file() for d in (root / "features").iterdir()) if (root / "features").is_dir() else False
+
+
 def job_for(p: dict, root: Path, start, end, mode: str, oos_start=None) -> dict:
+    filters = dict(p.get("filters") or {})
+    if not has_sectors(root):
+        filters.setdefault("has_sector", False)  # no sectors to require
     return {"mode": mode, "provider_uri": str(root), "market": p.get("market", "sp500"), "oos_start": oos_start,
-            "filters": p.get("filters") or {}, "neutralize": p.get("neutralize", "none"),
+            "filters": filters, "neutralize": p.get("neutralize", "none"),
             "model": p.get("model", "composite"), "train_years": int(p.get("train_years", 5)),
             "ic_lookback": int(p.get("ic_lookback", 36)), "seed": int(p.get("seed", 0)),
             "builder": p.get("builder", "quantile"), "sector_neutral": bool(p.get("sector_neutral", False)),
@@ -190,6 +210,15 @@ def check_params(p: dict, root: Path, start, end, available=(True, ""), report: 
         errors.append(f"builder must be one of {BUILDERS}")
     if p.get("neutralize", "none") not in ("none", "sector"):
         errors.append('neutralize must be "none" or "sector"')
+    if not has_sectors(root):
+        used = [k for k, on in (("neutralize", p.get("neutralize", "none") == "sector"),
+                                ("sector_neutral", bool(p.get("sector_neutral"))),
+                                ("builder optimizer", p.get("builder") == "optimizer"),
+                                ("has_sector", bool((p.get("filters") or {}).get("has_sector")))) if on]
+        if used:
+            errors.append(f"{root.name} has no $sector field, which {', '.join(used)} needs")
+        else:
+            warns.append(f"{root.name} has no sectors: the has_sector filter is off")
     bad_f = sorted(set(p.get("filters") or {}) - set(FILTERS))
     if bad_f:
         errors.append(f"unknown filters {bad_f}; filters: {', '.join(FILTERS)}")

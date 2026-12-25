@@ -65,12 +65,15 @@ def load(job: dict) -> dict:
     if _needs_sector(job):
         fields.append("$sector")
         labels.append("sector")
-    raw = D.features(D.instruments("all"), fields, start_time=job["start"], end_time=job["end"])
+    # only the market's members in the period and the benchmark, with their whole history in it (a China folder
+    # holds 6,000+ stocks; loading them all for a 300-stock index ran the machine out of memory)
+    spans = D.list_instruments(D.instruments(job["market"]), start_time=job["start"], end_time=job["end"])
+    bench_sym = job["benchmark"]
+    symbols = sorted(set(spans) | {bench_sym})
+    raw = D.features(symbols, fields, start_time=job["start"], end_time=job["end"])
     raw.columns = labels
     close = _wide(raw, "close")
-    bench_sym = job["benchmark"]
     bench = close[bench_sym].pct_change(fill_method=None) if bench_sym in close.columns else None
-    spans = D.list_instruments(D.instruments(job["market"]), start_time=job["start"], end_time=job["end"])
     member = pd.DataFrame(False, index=close.index, columns=close.columns)
     for sym, periods in spans.items():
         if sym not in member.columns:

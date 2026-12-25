@@ -306,3 +306,21 @@ def test_exposures_say_what_the_book_bets_on(tmp_path, monkeypatch):
     # measuring its own factor only: no such warning
     mod.run_backtest({**job, "exposure_factors": ["mom_12_1"]}, tmp_path)
     assert not any("largest exposure" in w for w in json.loads((tmp_path / "result.json").read_text())["warnings"])
+
+
+def test_a_folder_without_sectors_runs_price_factors_only(tmp_path):
+    """A downloaded qlib folder (China A-shares, say) has no $sector and no sophie_build.json."""
+    root = tmp_path / "cn"
+    (root / "instruments").mkdir(parents=True)
+    (root / "instruments" / "csi300.txt").write_text("SH600000\t2010-01-01\t2026-12-21\n")
+    for sym in ("sh600000", "sh000300"):
+        (root / "features" / sym).mkdir(parents=True)
+        (root / "features" / sym / "close.day.bin").write_bytes(b"")
+    p = {"market": "csi300", "benchmark": "SH000300", "factors": ["rev_1m", "lowvol_60"]}
+    assert not ls_engine.has_sectors(root)
+    errors, warns = ls_engine.check_params(p, root, "2010-01-01", "2020-12-31")
+    assert errors == [] and any("no sectors" in w for w in warns)
+    assert ls_engine.job_for(p, root, "2010-01-01", "2020-12-31", "backtest")["filters"]["has_sector"] is False
+    for bad in ({"neutralize": "sector"}, {"builder": "optimizer"}, {"sector_neutral": True}):
+        assert "no $sector" in " ".join(ls_engine.check_params({**p, **bad}, root, "2010-01-01", "2020-12-31")[0])
+    assert ls_engine.has_sectors(_qlib_root(tmp_path))  # the panel's folder says so in sophie_build.json

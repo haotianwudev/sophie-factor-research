@@ -43,6 +43,10 @@ LAYERS: list[tuple[str, str, str]] = [
      "paper account and compared with the backtest."),
 ]
 LAYER_TEXT = {k: t for k, _, t in LAYERS}
+# The Data layer's text when a strategy runs on another qlib folder than the equity panel's (a downloaded China
+# A-share folder, say): what the record can say without the panel's manifest. The dataset's own description follows.
+OTHER_DATA = ("A qlib folder registered as a dataset, not SOPHIE's S&P 500 panel: its prices, index membership and "
+              "fields are as its source built them, and the panel's cleaning checks did not run on it.")
 
 
 class FactorStrategy(_core.Study):
@@ -93,8 +97,17 @@ def panel_manifest(home) -> dict | None:
         return None
 
 
-def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict | None = None) -> str:
-    """STRATEGY.md from the record, the stored runs, the panel manifest and the in-sample factor report."""
+def on_panel(st) -> bool:
+    """Whether the strategy runs on the equity panel's qlib folder (so the panel's manifest describes its data)."""
+    from sophie_factor_research.panel import QLIB_NAME
+
+    return (st.data.get("base") or {}).get("data", QLIB_NAME) == QLIB_NAME
+
+
+def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict | None = None,
+           data_about: str = "") -> str:
+    """STRATEGY.md from the record, the stored runs, the panel manifest (only for a strategy on the panel) and the
+    in-sample factor report; `data_about` is the dataset's description for a strategy on another qlib folder."""
     from sophie_factor_research.ls.worker.factors import FACTORS
 
     d = st.data
@@ -121,7 +134,11 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
     lines += ["", "## Hypothesis", d["hypothesis"], "", "## Kill criteria (on the holdout's out-of-sample numbers)"]
     lines += [f"- {k['metric']} {k['op']} {k.get('value', k.get('vs'))}" for k in d["kill"]]
     # 2 data
-    lines += ["", "## Data", LAYER_TEXT["data"]]
+    if on_panel(st):
+        lines += ["", "## Data", LAYER_TEXT["data"]]
+    else:
+        lines += ["", "## Data", OTHER_DATA + f" Dataset `{d['base'].get('data')}`" + (f": {data_about}" if data_about else ".")]
+        manifest = None
     if manifest:
         c = manifest.get("counts", {})
         lines.append(f"Panel `{manifest.get('hash')}` built {manifest.get('built_at')}: {c.get('symbols_with_prices')} symbols "
@@ -286,7 +303,15 @@ def write_record(st: FactorStrategy, home, store) -> Path:
         f = Path(home.root) / "factor_reports" / rid / "report.json"
         if f.is_file():
             rep = {**json.loads(f.read_text()), "id": rid}
-    text = render(st, store, panel_manifest(home), rep)
+    about = ""
+    if not on_panel(st):
+        from sophie_code.quant import datasets
+
+        try:
+            about = datasets.get(home, st.data["base"]["data"]).description
+        except Exception:  # noqa: BLE001 - an unregistered dataset still gets a record
+            about = ""
+    text = render(st, store, panel_manifest(home), rep, data_about=about)
     from sophie_code.core.files import atomic_write
 
     return atomic_write(st.folder / "STRATEGY.md", text)

@@ -11,7 +11,7 @@ import pytest
 from sophie_factor_research import plugin, strategy, viewer
 
 BASE = {"engine": "qlib_ls", "data": "sp500_qlib", "start": "2006-01-01", "end": "2026-12-23",
-        "params": {"factors": ["rev_1m"], "quantile": 0.2}}
+        "params": {"factors": ["rev_1m"], "quantile": 0.2, "filters": {"min_price": 2}}}
 KILL = [{"metric": "sharpe", "op": ">", "value": 0.5}]
 M = {"ic_mean": 0.01, "ic_t": 0.9, "q5_minus_q1": 0.002, "long_leg_ann": 0.11, "short_leg_ann": 0.09, "beta": 0.1,
      "cagr": 0.02, "sharpe": 0.3, "psr": 0.8, "max_drawdown": -0.2, "avg_turnover": 2.0}
@@ -29,6 +29,9 @@ class FakeStore:
         return self.curves.get(rid)
 
 
+_REPORTS: list[dict] = []  # the params each factor report was run with
+
+
 def _env(tmp_path, monkeypatch):
     """A SOPHIE-like home: settings with a project, a QuantHome-like object, fake runner and report."""
     from sophie_code.quant import runner
@@ -40,6 +43,8 @@ def _env(tmp_path, monkeypatch):
     qhome = SimpleNamespace(root=home_dir / "quant", data_dir=tmp_path / "big")
     store = FakeStore()
     calls = []
+    calls_report = _REPORTS
+    calls_report.clear()
 
     def fake_run(h, spec, project=None):
         rid = f"{len(calls):012x}"
@@ -56,6 +61,7 @@ def _env(tmp_path, monkeypatch):
         return rec
 
     def fake_report(h, ds, params, start, end, force=False):
+        calls_report.append(params)
         out = qhome.root / "factor_reports" / "abcdefabcdef"
         out.mkdir(parents=True, exist_ok=True)
         rep = {"factors": {"rev_1m": {"ic_mean": 0.008, "ic_t": 0.75, "ic_hit": 0.5, "q5_minus_q1": 0.002,
@@ -87,6 +93,7 @@ def test_strategy_tool_runs_the_stages_and_writes_the_record(tmp_path, monkeypat
     out = tool.invoke({"action": "in_sample", "name": "rev-test"})
     assert "to 2019-12-31" in out and len(calls) == 2 and all(c[1] == "p1" for c in calls)
     assert calls[1][0]["params"]["factors"] == ["rev_1m", "lowvol_60"] and calls[0][0]["end"] == "2019-12-31"
+    assert _REPORTS[-1]["filters"] == BASE["params"]["filters"]  # the report ranks the backtest's universe
     rec = (folder / "STRATEGY.md").read_text()
     assert "In-sample only (2 variant(s) to 2019-12-31)" in rec and "Single-factor research, in-sample" in rec
     assert "| rev_lowvol |" in rec and "Legs are each basket's own annual return" in rec
@@ -198,3 +205,14 @@ def test_tab_script_has_no_code_hidden_after_a_line_comment():
         if m:
             after = line[m.start():]
             assert not re.search(r"\b(const|let|var)\s+\w+\s*=|\breturn\s*[\[(\"`]", after), line
+
+
+def test_a_strategy_on_another_dataset_does_not_borrow_the_panels_data(tmp_path, monkeypatch):
+    home = SimpleNamespace(root=tmp_path / "quant", data_dir=tmp_path / "big")
+    st = strategy.FactorStrategy.create(tmp_path / "s", "cn", "Last month's losers beat its winners in A-shares, because retail traders overreact.",
+                                        {"engine": "qlib_ls", "data": "cn_qlib", "start": "2010-01-01",
+                                         "end": "2026-12-21", "params": {"market": "csi300"}}, {}, KILL, "2021-01-01")
+    assert not strategy.on_panel(st)
+    panel = {"hash": "PANELHASH", "counts": {"symbols_with_prices": 600}}
+    text = strategy.render(st, FakeStore(), panel, data_about="China A-shares, CSI 300")
+    assert "PANELHASH" not in text and "The point-in-time S&P 500 panel" not in text and "`cn_qlib`: China A-shares" in text

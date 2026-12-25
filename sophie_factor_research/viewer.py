@@ -31,6 +31,21 @@ def _num(v):
     return x if x == x and abs(x) != float("inf") else None
 
 
+class _Rec:  # strategy.json's dict where strategy.on_panel wants a record
+    def __init__(self, data: dict) -> None:
+        self.data = data
+
+
+def _dataset_about(home: Path, name: str | None) -> str | None:
+    """A registered dataset's description, read from SOPHIE's dataset registry (None if it is not there)."""
+    try:
+        reg = json.loads((Path(home) / "quant" / "datasets.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    entry = (reg.get("datasets", reg) if isinstance(reg, dict) else {}).get(name or "")
+    return entry.get("description") if isinstance(entry, dict) else None
+
+
 def _manifest(home: Path) -> dict | None:
     """The equity panel's manifest, found through the sp500_bars dataset's status file."""
     try:
@@ -93,7 +108,7 @@ def _stored_run(home: Path, run_id: str) -> dict | None:
 
 
 def api(route: str, qs: dict, home, store) -> tuple[int, object]:
-    from sophie_factor_research.strategy import LAYERS, strategy_dirs
+    from sophie_factor_research.strategy import LAYERS, OTHER_DATA, on_panel, strategy_dirs
 
     if home is None:
         return 404, {"error": "no SOPHIE home"}
@@ -129,7 +144,10 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
             elif f.is_file() and folder.resolve() in f.resolve().parents:  # only the strategy's own files
                 explained[kind] = {"saved": e.get("saved"), "text": f.read_text(encoding="utf-8")}
         return 200, {"strategy": d, "record": rec.read_text(encoding="utf-8") if rec.is_file() else "",
-                     "layers": LAYERS, "manifest": _manifest(home), "report": report, "explained": explained,
+                     "layers": LAYERS, "manifest": _manifest(home) if on_panel(_Rec(d)) else None,
+                     "data_about": None if on_panel(_Rec(d)) else OTHER_DATA,
+                     "data_desc": None if on_panel(_Rec(d)) else _dataset_about(home, (d.get("base") or {}).get("data")),
+                     "report": report, "explained": explained,
                      "project": sid.split("/")[0]}
     if route == "/api/factors/run":
         rid = (qs.get("id") or [""])[0]
@@ -222,7 +240,8 @@ function layerValue(key) {
   const st = ONE.strategy, m = (RUN && RUN.metrics) || {}, man = ONE.manifest, rep = ONE.report;
   const c = man ? man.counts || {} : {};
   switch (key) {
-    case "data": return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
+    case "data": if (ONE.data_about) return [(st.base || {}).data || "-", "own qlib folder", "ok"];
+      return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
     case "factors": {  // the charted run's own factors (the variant shown), else the base spec's
       const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];
       const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
@@ -242,7 +261,8 @@ function layerPanel(key) {
   let body = "";
   if (key === "data") {
     const man = ONE.manifest;
-    if (!man) body = `<div class="muted">The equity panel has not been built.</div>`;
+    if (ONE.data_about) body = `<div class="muted">Dataset <code>${esc((st.base || {}).data)}</code>${ONE.data_desc ? ": " + esc(ONE.data_desc) : ""}</div>`;
+    else if (!man) body = `<div class="muted">The equity panel has not been built.</div>`;
     else {
       const c = man.counts || {};
       const checks = Object.values(man.checks || {}).flat().filter(r => r.rows);
@@ -307,7 +327,7 @@ function layerPanel(key) {
         ((RUN.warnings || []).length ? `<div class="label" style="margin-top:14px">Warnings</div>` + RUN.warnings.map(w => `<div class="err">• ${esc(w)}</div>`).join("") : "");
     } else body = `<div class="muted">Not run yet.</div>`;
   } else body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;
-  return `<div class="card"><div class="label">${esc(ONE.layers.find(l => l[0] === key)[1])}</div><div class="explain">${esc(text[key])}</div>${body}</div>`;
+  return `<div class="card"><div class="label">${esc(ONE.layers.find(l => l[0] === key)[1])}</div><div class="explain">${esc(key === "data" && ONE.data_about ? ONE.data_about : text[key])}</div>${body}</div>`;
 }
 function nlmPanel() {  // NotebookLM's explanations of this strategy (explain.py), filed by factor_strategy save_explanation
   const ex = ONE.explained || {}, st = ONE.strategy;

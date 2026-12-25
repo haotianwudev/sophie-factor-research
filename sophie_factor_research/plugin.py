@@ -54,12 +54,14 @@ def make_tools(home, settings=None) -> list:
 
     @tool
     def factor_report(factors: list[str] | None = None, data: str = "sp500_qlib", start: str = "2006-01-01",
-                      end: str = "", rebalance: str = "M", market: str = "sp500", force: bool = False) -> str:
+                      end: str = "", rebalance: str = "M", market: str = "sp500", benchmark: str = "",
+                      filters: dict | None = None, neutralize: str = "none", force: bool = False) -> str:
         """Single-factor research before a backtest: for each factor (and their equal-weight composite) the rank IC
         with the next period's return, its t-stat and hit rate, IC at 1/5/21/63 days (decay), the top-minus-bottom
         quintile return, rank stability, and the most correlated pairs. factors: names from the registry (omit to
-        list them all, with what each captures). data: a qlib folder dataset. Takes about a minute; the same
-        question is answered from disk (force=True reruns)."""
+        list them all, with what each captures). data: a qlib folder dataset. market, benchmark, filters and
+        neutralize as in the backtest spec (pass the same ones, or the report ranks a different universe). Takes
+        about a minute; the same question is answered from disk (force=True reruns)."""
         from sophie_code.quant import datasets
 
         from sophie_factor_research.ls.report import format_report, run_report
@@ -73,8 +75,9 @@ def make_tools(home, settings=None) -> list:
         try:
             ds = datasets.get(home, data.strip().lower())
             last = end or _last_day(ds.path)
-            _, rep = run_report(home, ds, {"factors": factors, "rebalance": rebalance, "market": market}, start, last,
-                                force=force)
+            params = {"factors": factors, "rebalance": rebalance, "market": market, "neutralize": neutralize}
+            params.update({k: v for k, v in (("benchmark", benchmark), ("filters", filters)) if v})
+            _, rep = run_report(home, ds, params, start, last, force=force)
         except (ValueError, KeyError, datasets.DatasetError) as exc:
             return f"Error: {exc}"
         except RuntimeError as exc:
@@ -149,7 +152,8 @@ def make_tools(home, settings=None) -> list:
                     from sophie_code.quant import datasets
 
                     _, rep = run_report(home, datasets.get(home, b["data"]), {**{k: v for k, v in b.get("params", {}).items()
-                                        if k in ("market", "benchmark", "rebalance", "lag")}, "factors": factors},
+                                        if k in ("market", "benchmark", "rebalance", "lag", "filters", "neutralize")},
+                                        "factors": factors},
                                         b["start"], st.in_sample_end)
                     st.data["factor_report"] = rep["id"]
                     st.log(f"factor report {rep['id']} on {len(factors)} factor(s), in-sample")
