@@ -7,7 +7,8 @@ from sophie_factor_research.panel import paths
 from sophie_factor_research.panel.sources import SourceError
 from sophie_factor_research.panel.sync import format_status, last_status, register_with_sophie, sync_equity_panel
 
-PROMPT = """## Factor research (S&P 500 equity panel)
+PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
+Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> `backtest` with engine qlib_ls and an oos_start -> report rank IC, quintiles, legs, beta, then return after costs, with every warning.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
 
 ASK_BEFORE = ["equity_panel_sync"]
@@ -47,7 +48,43 @@ def make_tools(home) -> list:
         names = register_with_sophie(home, panel, sync_dir)
         return f"{format_status(m)}\nRegistered datasets: {', '.join(names)}.\n{NEXT_QLIB}"
 
-    return [equity_panel_status, equity_panel_sync]
+    @tool
+    def factor_report(factors: list[str] | None = None, data: str = "sp500_qlib", start: str = "2006-01-01",
+                      end: str = "", rebalance: str = "M", market: str = "sp500", force: bool = False) -> str:
+        """Single-factor research before a backtest: for each factor (and their equal-weight composite) the rank IC
+        with the next period's return, its t-stat and hit rate, IC at 1/5/21/63 days (decay), the top-minus-bottom
+        quintile return, rank stability, and the most correlated pairs. factors: names from the registry (omit to
+        list them all, with what each captures). data: a qlib folder dataset. Takes about a minute; the same
+        question is answered from disk (force=True reruns)."""
+        from sophie_code.quant import datasets
+
+        from sophie_factor_research.ls.report import format_report, run_report
+        from sophie_factor_research.ls.worker.factors import FACTORS
+
+        if not factors:
+            rows = [f"- `{n}` ({'+' if f['sign'] > 0 else '-'}): {f['about']}; needs {', '.join(f['needs'])}"
+                    for n, f in FACTORS.items()]
+            return "Factors (sign: which end is expected to do better):\n" + "\n".join(rows) + \
+                "\nNext: factor_report(factors=[...]) with the ones the data has (fundamentals need the EDGAR pass)."
+        try:
+            ds = datasets.get(home, data.strip().lower())
+            last = end or _last_day(ds.path)
+            _, rep = run_report(home, ds, {"factors": factors, "rebalance": rebalance, "market": market}, start, last,
+                                force=force)
+        except (ValueError, KeyError, datasets.DatasetError) as exc:
+            return f"Error: {exc}"
+        except RuntimeError as exc:
+            return f"Failed: {exc}"
+        return format_report(rep)
+
+    return [equity_panel_status, equity_panel_sync, factor_report]
+
+
+def _last_day(qlib_root: str) -> str:
+    from pathlib import Path
+
+    days = (Path(qlib_root) / "calendars" / "day.txt").read_text().split()
+    return days[-1] if days else ""
 
 
 def load(ctx):

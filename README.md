@@ -35,9 +35,39 @@ wiki page about this plugin is kept current, tests never touch the network, comm
 
 | Layer | Subpackage | State |
 |---|---|---|
-| 1 Data and cleaning | `panel` | built |
-| 2 Factors and models, 3 filters, 4 optimizer, 5 backtest | (the `qlib_ls` engine) | to do |
-| 6 Paper trading | | to do |
+| 1 Data and cleaning | `panel` | built (0.1.0) |
+| 2 Factors and model, 3 filter, 4 portfolio, 5 backtest | `ls` (the `qlib_ls` engine, `factor_report`) | first version (0.2.0): registry factors, equal-weight composite, membership filter, quantile dollar-neutral, costs and borrow |
+| 2-5 more: LightGBM walk-forward, liquidity / price filters, sector neutralization, the cvxpy optimizer, the pass gate | `ls` | to do (plan step 5) |
+| 6 Paper trading; the strategy record and the viewer's Strategy page | | to do |
+
+## Layers 2-5: the `qlib_ls` engine and factor reports (`sophie_factor_research.ls`)
+
+SOPHIE's tools: `factor_report(factors=[...])` for single-factor research, then `backtest` with
+`"engine": "qlib_ls"` (`backtest_guide("qlib_ls")` has every parameter and an example). The engine registers
+through the `sophie_code.quant_engines` entry point and runs out of process in qlib's environment, as SOPHIE's
+`qlib` engine does.
+
+```
+ls/worker/factors.py   FACTORS: name -> qlib expression, sign (higher = better), fields needed, what it captures
+ls/worker/lsmath.py    pandas/numpy only: clip + rank per day, composite, rebalance windows, rank IC, quintiles,
+                       rank stability, factor correlation, the long/short simulation
+ls/worker/main.py      runs in qlib's environment: loads the factors and prices with qlib, then lsmath
+ls/engine.py           SOPHIE's side: spec checks (factors exist, the folder has their fields), the guide, results
+ls/report.py           factor reports, cached under SOPHIE_HOME/quant/factor_reports/<id>/
+```
+
+**Timing (the same in research and backtest):** a score is known at the close of the last trading day of the
+month (or week); the portfolio trades `lag` (1) trading days later at the close and holds to the next trade with
+the positions drifting. Rank IC and quintiles are measured on exactly that trade-to-trade window. Checked with a
+deliberate look-ahead factor (next month's return): its rank IC is 0.97 and its quintiles are ordered, so the
+windows line up; a real factor's IC is measured on the window the portfolio earns.
+
+**Portfolio and costs:** long the top `quantile` (20%), short the bottom, equal weight, 1x equity each side
+(dollar-neutral, gross 2x); costs 5 bp per side of every dollar traded, borrow 50 bp a year on the short leg.
+
+**First result (2006-2026, survivors-only S&P 500):** the price factors (12-1 momentum, 1-month reversal, 60-day
+low volatility, max daily return, Amihud illiquidity, dollar volume) all have rank IC within 0.01 of zero; no
+price-only edge in large caps here. Fundamentals (value, quality, investment) wait for the EDGAR pass.
 
 ## Layer 1: the equity panel (`sophie_factor_research.panel`)
 

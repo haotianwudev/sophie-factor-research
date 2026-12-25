@@ -1,5 +1,32 @@
 # Progress (newest first)
 
+## 2026-12-24 — 0.2.0: the qlib_ls engine and factor reports (plan step 3)
+
+**What changed**
+- `ls/`: engine `qlib_ls` (entry point `sophie_code.quant_engines`, runs in qlib's environment): factor registry
+  (6 price factors, 7 fundamental ones), clip + rank per day, equal-weight composite, point-in-time membership as
+  the filter, dollar-neutral quantile portfolio, vectorized backtest with drift, costs and borrow. Metrics: rank
+  IC (mean, t, hit, IR), Q1..Q5, legs, beta, turnover, cost and borrow drag, each factor's IC; warnings for
+  beta, weak IC, survivorship.
+- `factor_report` tool: per factor and the composite, rank IC and its t, IC at 1/5/21/63 days, Q5-Q1, rank
+  stability, IC by year, factor correlations; cached by job hash.
+- The math is pandas/numpy only (`lsmath.py`), so it is tested offline; the worker only adds qlib loading.
+
+**Verified**
+- 13 offline tests (ranking, composite, timing, a real signal earned and a common shock hedged, costs, eligibility,
+  IC/quintiles/stability/correlation, the worker's outputs with qlib swapped out, spec checks).
+- Timing: a deliberate look-ahead factor (next month's return) gets rank IC 0.97 with ordered quintiles on the
+  real panel, so research and backtest measure the window the portfolio earns.
+- Real data: factor report on sp500_qlib 2006-2026 in 53 s; every price factor's rank IC is within 0.01 of 0.
+- **End to end through SOPHIE** (`sophie -n`, local model): she ran the factor report, picked rev_1m + illiq_21,
+  backtested qlib_ls with oos_start 2020 (run 0ce615659fd3), reported rank IC 0.008 (t 0.70), non-monotonic
+  quintiles, legs, beta 0.26, CAGR 0.8% after costs, out-of-sample -32%, all five warnings, and concluded "no
+  edge". Every number matched the stored run. One slip, the short leg's meaning, fixed in the guide and notes.
+
+**Next**
+- SEC_USER_AGENT (the user) -> EDGAR pass -> value / quality / investment factors.
+- Plan step 4: the strategy record (STRATEGY.md) and the viewer's Strategy page.
+
 ## 2026-12-24 — 0.1.0: the repo, and layer 1 (the equity panel)
 
 **What changed**

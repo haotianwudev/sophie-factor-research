@@ -144,7 +144,7 @@ def test_plugin_tools_reply_with_next_step(tmp_path, monkeypatch):
         return m
     monkeypatch.setattr(plugin, "sync_equity_panel", fake_sync)
     monkeypatch.setattr(plugin, "register_with_sophie", lambda h, p, s: ["sp500_bars", "sp500_fund", "sp500_membership"])
-    status_tool, sync_tool = plugin.make_tools(home)
+    status_tool, sync_tool, _ = plugin.make_tools(home)
     assert "not been built" in status_tool.invoke({}) and "equity_panel_sync" in status_tool.invoke({})
     reply = sync_tool.invoke({"limit": 2})
     assert "Registered datasets: sp500_bars" in reply and 'quant_setup("build_qlib_data"' in reply
