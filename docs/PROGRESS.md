@@ -1,5 +1,11 @@
 # Progress (newest first)
 
+## 2026-12-26 — 0.11.1: a price request Yahoo refuses is no longer read as a delisted stock
+
+- `panel.sources.fetch_prices`: yfinance logs a rate limit or timeout and returns nothing, exactly as for a dead ticker, so large
+  downloads silently lost live stocks. Refused symbols are now asked again after a pause; SourceError if still refused.
+- Verified: 51 tests (1 new, offline); a real download of 480 tickers that had lost 187 to refusals finished with none.
+
 ## 2026-12-26 — 0.11.0: Form 13F watchlist (what chosen firms bought and sold)
 
 **What changed**

@@ -192,3 +192,39 @@ def test_edgar_caps_a_period_end_typo_at_its_filing_date():
     rows = edgar.facts_to_rows(facts, "AAL").sort_values("available")
     sh = rows[rows.field == "shares"]
     assert sh.value.tolist() == [100, 110] and sh.period_end.iloc[0] == pd.Timestamp("2026-07-23")
+
+
+def _fake_yahoo(monkeypatch, answers):
+    """yfinance.download answering per call: symbols in answers[n] get a price, the rest are logged as refused or missing."""
+    import logging
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+
+    def download(chunk, **_):
+        good, refused = answers[min(len(calls), len(answers) - 1)]
+        calls.append(list(chunk))
+        for s in chunk:
+            if s in refused:
+                logging.getLogger("yfinance").error(f"['{s}']: YFRateLimitError('Too Many Requests. Rate limited. Try after a while.')")
+            elif s not in good:
+                logging.getLogger("yfinance").error(f"['{s}']: YFPricesMissingError('possibly delisted; no price data found')")
+        got = [s for s in chunk if s in good]
+        cols = pd.MultiIndex.from_product([got, ["Open", "High", "Low", "Close", "Adj Close", "Volume"]])
+        return pd.DataFrame([[1.0] * len(cols)], index=pd.DatetimeIndex(["2024-01-02"], name="Date"), columns=cols)
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download))
+    return calls
+
+
+def test_a_refused_price_request_is_not_a_delisted_stock(monkeypatch):
+    from sophie_factor_research.panel import sources
+
+    calls = _fake_yahoo(monkeypatch, [({"A"}, {"T"}), ({"T"}, set())])
+    got = sources.fetch_prices(["A", "T", "GONE"], "2024-01-01", pause=0)
+    assert set(got["symbol"]) == {"A", "T"} and calls == [["A", "T", "GONE"], ["T"]]  # only the refused one is asked again
+
+    _fake_yahoo(monkeypatch, [({"A"}, {"T"})])
+    with pytest.raises(sources.SourceError, match="refused 1 symbols"):
+        sources.fetch_prices(["A", "T"], "2024-01-01", tries=2, pause=0)

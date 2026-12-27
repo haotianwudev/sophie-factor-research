@@ -13,7 +13,9 @@ SEC asks every client to name a contact in its User-Agent: SEC_USER_AGENT in SOP
 from __future__ import annotations
 
 import io
+import logging
 import os
+import re
 import time
 
 import pandas as pd
@@ -86,29 +88,74 @@ def fetch_companyfacts(cik: int) -> dict:
     return _get(SEC_FACTS_URL.format(cik=int(cik)), headers=sec_headers(), timeout=120).json()
 
 
-def fetch_prices(symbols: list[str], start: str, batch: int = 80) -> pd.DataFrame:
+def _price_frames(yf, chunk: list[str], start: str) -> list[pd.DataFrame]:
+    raw = yf.download(chunk, start=start, auto_adjust=False, actions=False, group_by="ticker", threads=True, progress=False)
+    if raw is None or raw.empty:
+        return []
+    if not isinstance(raw.columns, pd.MultiIndex):  # one symbol: plain columns
+        raw.columns = pd.MultiIndex.from_product([[chunk[0]], raw.columns])
+    frames = []
+    for sym in raw.columns.get_level_values(0).unique():
+        g = raw[sym].dropna(how="all")
+        if g.empty or "Close" not in g:
+            continue
+        g = g.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close",
+                              "Adj Close": "adj_close", "Volume": "volume"})
+        g = g.reset_index().rename(columns={"Date": "date", "index": "date"})
+        g["symbol"] = norm_symbol(sym)
+        frames.append(g[["date", "symbol", "open", "high", "low", "close", "adj_close", "volume"]])
+    return frames
+
+
+class _Refusals(logging.Handler):
+    """yfinance only logs a refused request and returns nothing, exactly as for a delisted stock. This tells them apart."""
+
+    MARKS = ("RateLimit", "Too Many Requests", "timed out", "ConnectionError")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record) -> None:
+        self.lines.append(record.getMessage())
+
+    def among(self, symbols: list[str]) -> list[str]:
+        out: set[str] = set()
+        for line in self.lines:
+            if any(m in line for m in self.MARKS):
+                named = {s for s in symbols if re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-])", line)}
+                out |= named or set(symbols)  # a refusal that names nobody may concern any of them
+        return [s for s in symbols if s in out]
+
+
+def fetch_prices(symbols: list[str], start: str, batch: int = 80, tries: int = 5, pause: float = 45.0) -> pd.DataFrame:
     """Daily bars from yfinance, long: date, symbol, open, high, low, close, adj_close, volume (raw prices;
-    the sync adjusts them). A symbol yfinance does not have (usually delisted) is simply absent."""
+    the sync adjusts them). A symbol yfinance does not have (usually delisted) is simply absent. One it REFUSED
+    (rate limit, timeout) is asked again after a pause, and SourceError if it still refuses."""
     import yfinance as yf
 
-    frames = []
-    for i in range(0, len(symbols), batch):
-        chunk = symbols[i:i + batch]
-        raw = yf.download(chunk, start=start, auto_adjust=False, actions=False, group_by="ticker",
-                          threads=True, progress=False)
-        if raw is None or raw.empty:
-            continue
-        if not isinstance(raw.columns, pd.MultiIndex):  # one symbol: plain columns
-            raw.columns = pd.MultiIndex.from_product([[chunk[0]], raw.columns])
-        for sym in raw.columns.get_level_values(0).unique():
-            g = raw[sym].dropna(how="all")
-            if g.empty or "Close" not in g:
-                continue
-            g = g.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close",
-                                  "Adj Close": "adj_close", "Volume": "volume"})
-            g = g.reset_index().rename(columns={"Date": "date", "index": "date"})
-            g["symbol"] = norm_symbol(sym)
-            frames.append(g[["date", "symbol", "open", "high", "low", "close", "adj_close", "volume"]])
+    log, seen = logging.getLogger("yfinance"), _Refusals()
+    log.addHandler(seen)
+    frames, left = [], list(symbols)
+    try:
+        for attempt in range(tries):
+            refused: list[str] = []
+            for i in range(0, len(left), batch):
+                chunk = left[i:i + batch]
+                seen.lines.clear()
+                got = _price_frames(yf, chunk, start)
+                frames += got
+                have = {g["symbol"].iloc[0] for g in got}
+                refused += [s for s in seen.among(chunk) if norm_symbol(s) not in have]
+            left = refused
+            if not left:
+                break
+            if attempt < tries - 1:
+                time.sleep(pause)
+    finally:
+        log.removeHandler(seen)
+    if left:
+        raise SourceError(f"Yahoo refused {len(left)} symbols ({', '.join(left[:5])}...): try again later")
     if not frames:
         return pd.DataFrame(columns=["date", "symbol", "open", "high", "low", "close", "adj_close", "volume"])
     df = pd.concat(frames, ignore_index=True)
