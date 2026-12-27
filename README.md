@@ -195,6 +195,17 @@ horizons = [4, 8, 12, 20]               # quarters of record
 rules = ["lead", "wins"]                # size of the Sharpe lead, or share of one-year stretches won
 ```
 
+### The paper record (`form13f/paper.py`)
+
+A forward test without money: the day after each filing deadline it writes down the largest stocks of the filers you
+chose, then follows them at market prices beside SPY. List random filers as their own group: chosen ones that do not
+beat them show no skill. Settings go in `<SOPHIE_QUANT_DATA>/form13f/paper/paper.toml` (private; an example is printed
+when it is missing).
+
+`uv run python -m sophie_factor_research.form13f.paper` (safe to run any time; `--preview` shows the newest books and saves
+nothing) or `holdings_13f_paper` in SOPHIE. A book is bought at the first close after it was written down, is never
+changed, and a missed quarter is never filled in. Funds and partnerships are left out, as are stocks whose ticker cannot be confirmed by price.
+
 ## Layer 1: the equity panel (`sophie_factor_research.panel`)
 
 ```

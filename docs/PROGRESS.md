@@ -1,5 +1,21 @@
 # Progress (newest first)
 
+## 2026-12-27 — 0.13.0: a paper record of copied 13F filers
+
+**What changed**
+- **`form13f/paper.py`**: records each chosen filer's largest stocks once a filing deadline has passed and follows them
+  beside SPY, by filer and by group. Settings and names in `form13f/paper/paper.toml` on the user's machine.
+- **Tool** `holdings_13f_paper`: records what is due, refreshes prices, shows the result. Safe to repeat.
+- `sync.read_new_filings`: reading one filer's new filings from EDGAR, now shared by the watchlist sync and the record.
+
+**No hindsight, by construction:** bought at the first close after the moment of recording; books never change; only the
+newest quarter is recorded; prices of a stock Yahoo drops are kept.
+
+**Verified:** 60 tests (4 new, offline: deadline day, a restatement, a purchase after the close, turnover costs, a missed
+quarter, a vanished stock, wrong and missing tickers, funds). `--preview` on live data built the Q3 2026 books of all 23 filers.
+
+**Not done:** no viewer page yet. The first real record is due 2027-02-17.
+
 ## 2026-12-26 — 0.12.0: do 13F winners keep winning? (rolling test, page, tool)
 
 **What changed**

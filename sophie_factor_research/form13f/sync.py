@@ -26,6 +26,21 @@ def _parse(args) -> dict:  # top level: runs in a worker process
     return Store(root).add_data_set(Path(path))
 
 
+def read_new_filings(st: Store, cik: int, since=None, *, fetch_submissions: Callable = sources.fetch_submissions,
+                     fetch_filing: Callable = sources.fetch_filing, log: Callable = print) -> list[dict]:
+    """Store one filer's 13F filings that EDGAR has and the store has not (filed after `since`; default: after the
+    oldest one stored)."""
+    known = st.read("filings", [("cik", "==", int(cik))])
+    seen = set(known["accession"]) if len(known) else set()
+    since = pd.Timestamp(since) if since is not None else known["filed"].min() if len(known) else pd.Timestamp("1900-01-01")
+    r, out = fetch_submissions(cik)["filings"]["recent"], []
+    for acc, form, filed in zip(r["accessionNumber"], r["form"], r["filingDate"]):
+        if form.startswith("13F-") and form[4:6] in ("HR", "NT") and acc not in seen and pd.Timestamp(filed) > since:
+            log(f"reading {form} of {cik} filed {filed}")
+            out.append(st.add_filing(cik, acc, filed, *fetch_filing(cik, acc)))
+    return out
+
+
 def sync(root: Path, *, quarters: int = QUARTERS, download: bool = True, workers: int = 3,
          list_data_sets: Callable = sources.list_data_sets, fetch_zip: Callable = sources.download,
          fetch_submissions: Callable = sources.fetch_submissions, fetch_filing: Callable = sources.fetch_filing,
@@ -56,17 +71,9 @@ def sync(root: Path, *, quarters: int = QUARTERS, download: bool = True, workers
     else:
         done["parsed"] = [_parse(t) for t in todo]
 
-    ciks = sorted({f["cik"] for f in firms})
-    known = st.read("filings", [("cik", "in", ciks)])
-    seen = set(known["accession"]) if len(known) else set()
-    oldest = known["filed"].min() if len(known) else pd.Timestamp("1900-01-01")
-    for c in ciks:
+    for c in sorted({f["cik"] for f in firms}):
         try:
-            r = fetch_submissions(c)["filings"]["recent"]
-            for acc, form, filed in zip(r["accessionNumber"], r["form"], r["filingDate"]):
-                if form.startswith("13F-") and form[4:6] in ("HR", "NT") and acc not in seen and pd.Timestamp(filed) > oldest:
-                    log(f"reading {form} of {c} filed {filed}")
-                    done["filings"].append(st.add_filing(c, acc, filed, *fetch_filing(c, acc)))
+            done["filings"] += read_new_filings(st, c, fetch_submissions=fetch_submissions, fetch_filing=fetch_filing, log=log)
         except Exception as exc:  # noqa: BLE001 - one firm failing never stops the others
             done["errors"].append(f"CIK {c}: {exc}")
     all_ciks = sorted({c for f in firms for c in (f["cik"], *f["former"])})
