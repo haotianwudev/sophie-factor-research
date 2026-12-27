@@ -1,5 +1,25 @@
 # Progress (newest first)
 
+## 2026-12-26 — 0.12.0: do 13F winners keep winning? (rolling test, page, tool)
+
+**What changed**
+- **`form13f/follow.py`**: a strategy that each quarter ranks every filer on its past record, copies the best ones'
+  largest stocks after the deadline, with costs. Settings in `DEFAULTS` or `follow.toml` (share followed, length of the
+  record, rule); a new ranking rule is an entry in `RULES`. The rolling line picks its setting on the past only and is
+  what passes or fails; `persistence()` gives how many filers win and for how long, beside luck.
+- **Tool** `holdings_13f_follow` (reads; rerun=True tests again) and the Factors-tab page "13F: who keeps winning".
+
+**Result (2014-2026, about 1,700 filers a year): FAILED.** Rolling Sharpe 0.29 against 0.67 for SPY (2019-08 to
+2026-12); 0 of 35 settings beat SPY. 35% of copied books beat SPY's Sharpe in a year, 27% over five; streaks are as long
+as luck gives. The page and the tool say so before any holding.
+
+**Verified:** 56 tests (5 new, made-up filers: planted skill is found and passes, no skill shows no streaks, changing
+the future changes no choice, costs and a failed company by hand); a second calculation written apart gives the same
+Sharpe (0.288) and return (6.82%); the page read in the browser.
+
+**Not done:** the inputs (`form13f/follow/*.parquet`) are made by study scripts outside this repo, so the strategy does
+not roll into a new quarter by itself. Not worth building while it fails.
+
 ## 2026-12-26 — 0.11.1: a price request Yahoo refuses is no longer read as a delisted stock
 
 - `panel.sources.fetch_prices`: yfinance logs a rate limit or timeout and returns nothing, exactly as for a dead ticker, so large

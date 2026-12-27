@@ -125,6 +125,9 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
     if route == "/api/factors/13f":  # the last watchlist, written by form13f.sync
         f = Path(home) / "quant" / "form13f_watchlist.json"
         return 200, {"watchlist": json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None}
+    if route == "/api/factors/13f-follow":  # the rolling test, written by form13f.follow
+        f = Path(home) / "quant" / "form13f_follow.json"
+        return 200, {"follow": json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None}
     if route == "/api/factors/one":
         sid = (qs.get("id") or [""])[0]
         if not ID_RE.match(sid):
@@ -168,6 +171,7 @@ BODY = r"""<div class="layout">
     <div id="list" class="muted">Loading…</div>
     <div class="label">Holdings</div>
     <button class="item" id="b13f"><span class="t">13F watchlist</span><span class="m">what the firms you follow bought and sold</span></button>
+    <button class="item" id="bfollow"><span class="t">13F: who keeps winning</span><span class="m">rolling test of copying the best records</span></button>
     <div class="label">Equity panel</div>
     <div id="panel" class="muted" style="font-size:12px"></div>
   </aside>
@@ -366,9 +370,11 @@ const ACT = {new: "var(--green)", added: "var(--green)", cut: "var(--red)", sold
 const act = a => `<span style="color:${ACT[a] || "inherit"};font-weight:600">${esc(a)}</span>`;
 const move = v => v == null ? "-" : (v > 0 ? "+" : "") + pct(v, 0);
 let W13 = null;
+function mark(id) {  // the one active entry of the side list ("" = none of the fixed ones)
+  document.querySelectorAll("aside .item").forEach(b => b.classList.toggle("active", b.id !== "" && b.id === id));
+}
 async function show13f(firm) {
-  document.querySelectorAll("#list .item").forEach(b => b.classList.remove("active"));
-  document.getElementById("b13f").classList.add("active");
+  mark("b13f");
   history.replaceState(null, "", "/factors?view=13f" + (firm ? "&firm=" + encodeURIComponent(firm) : ""));
   if (!W13) W13 = (await fetch("/api/factors/13f").then(r => r.json())).watchlist;
   const el = document.getElementById("detail"), w = W13;
@@ -402,8 +408,39 @@ function firm13f(r, w) {
     `<div class="muted" style="margin-top:4px">${esc(r.group)}${r.note ? " · " + esc(r.note) : ""} · filed ${esc(r.filed)}${r.amended ? " (amended)" : ""} · $${num(r.value / 1e9, 2)}bn in ${r.names} stocks · kept ${pct(r.kept_1q, 0)} / ${pct(r.kept_1y, 0)} / ${pct(r.kept_2y, 0)} after 1 quarter / 1 year / 2 years</div>` +
     `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>ticker</th><th>name</th><th>action</th><th>shares</th><th>weight</th><th>before</th><th>$m</th><th>since quarter end</th></tr></thead><tbody>${rows}</tbody></table></div>${opts}</div>` + limits13f(w);
 }
+const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map((h, i) => `<th${i ? ` style="text-align:right"` : ""}>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.join("")}</tr>`).join("")}</tbody></table></div>`;
+const td = v => `<td class="num">${v}</td>`, yrs = q => `${q / 4}y`, sgn = v => `<span style="color:${v > 0 ? "var(--green)" : "var(--red)"}">${v > 0 ? "+" : ""}${num(v, 2)}</span>`;
+async function showFollow() {
+  mark("bfollow");
+  history.replaceState(null, "", "/factors?view=13f-follow");
+  const el = document.getElementById("detail"), r = (await fetch("/api/factors/13f-follow").then(x => x.json())).follow;
+  if (!r) { el.innerHTML = `<div class="card muted">No result yet. Ask SOPHIE to run holdings_13f_follow with rerun=True.</div>`; return; }
+  const s = r.rolling, w = r.persistence, p = r.portfolio, now = r.used[r.used.length - 1], c = r.config;
+  const one = w.share[0], last = w.share[w.share.length - 1], next = w.fade[0];
+  const row = (n, x) => [`<td>${n}</td>`, td(num(x.sharpe, 2)), td(pct(x.ret)), td(pct(x.worst_fall, 0))];
+  const grid = c.horizons.flatMap(h => c.rules.map(k => [h, k])).filter(([h, k]) => r.cells.some(x => x.horizon === h && x.rule === k)).map(([h, k]) =>
+    [`<td>${yrs(h)}, ${k === "lead" ? "size of the lead" : "years won"}</td>`, ...c.tops.map(t => { const x = r.cells.find(y => y.top === t && y.horizon === h && y.rule === k); return td(`${num(x.sharpe, 2)}<br>${sgn(x.sharpe - x.market_sharpe)}`); })]);
+  const after = c.horizons.map(h => [`<td>${yrs(h)}</td>`, ...c.tops.map(t => { const x = w.after.find(y => y.top === t && y.horizon === h); return td(x ? pct(x.win, 0) : "-"); }), td(pct((w.after.find(y => y.horizon === h) || {}).everyone, 0))]);
+  el.innerHTML = `<div class="card"><strong style="font-size:16px">13F: who keeps winning?</strong> ${badge(r.passed ? "accepted" : "rejected")}` +
+    `<div class="muted" style="margin-top:4px">win rates from ${esc(w.from)}, rolling test from ${esc(s.from)}, both to ${esc(s.to)} · about ${Math.round(w.filers)} filers a year · built ${esc(r.built.slice(0, 16))}</div>` +
+    `<div class="explain">A filer "wins" when copying its 10 largest stocks, after the filing deadline and after costs, had a higher Sharpe than the S&amp;P 500 (SPY). This is the copied book, not the manager's own return.</div>` +
+    `<div class="explain"><strong>How many win?</strong> ${pct(one.win, 0)} in a year, ${pct(last.win, 0)} over ${last.quarters / 4} years. <strong>Do they keep winning?</strong> ${pct(next.winners, 0)} of a year's winners win the next year; ${pct(next.losers, 0)} of its losers do. ` +
+    `<strong>Can you follow them?</strong> Copying the best records gave a Sharpe of ${num(s.sharpe, 2)} against ${num(s.market_sharpe, 2)} for SPY: the test ${r.passed ? "passed" : "failed"}.</div></div>` +
+    `<div class="card"><div class="label">How many win, by length of the stretch</div>` + table(["stretch", "win", "lowest", "highest"], w.share.map(x => [`<td>${yrs(x.quarters)}</td>`, td(pct(x.win, 0)), td(pct(x.low, 0)), td(pct(x.high, 0))])) + `</div>` +
+    `<div class="card"><div class="label">Winning years in a row, beside luck alone</div>` + table(["years in a row", "real", "luck alone"], w.streaks.map(x => [`<td>${x.years}</td>`, td(pct(x.real)), td(pct(x.luck))])) + `</div>` +
+    `<div class="card"><div class="label">Share that win the next year, after the best past records</div>` + table(["record", ...c.tops.map(t => `best ${pct(t, 0)}`), "every filer"], after) + `</div>` +
+    `<div class="card"><div class="label">The rolling strategy, after costs</div><div class="explain">Each quarter it uses the setting that had done best until then. Pass: a higher Sharpe than SPY overall and in both halves (lead ${sgn(s.half1)} and ${sgn(s.half2)}).` +
+    `${r.beats_random == null ? "" : ` It beat ${pct(r.beats_random)} of random choices of as many filers.`}</div>` +
+    lines([{name: "rolling strategy", color: "var(--accent)", points: r.equity.rolling}, {name: "SPY", color: "var(--muted)", points: r.equity.market}, {name: "copy every filer", color: "var(--amber)", points: r.equity.everyone}]) +
+    table(["", "Sharpe", "return a year", "worst fall"], [row("rolling strategy", s), row("copy every filer", r.everyone), [`<td>SPY</td>`, td(num(s.market_sharpe, 2)), td(pct(s.market_ret)), td("-")]]) + `</div>` +
+    `<div class="card"><div class="label">Every setting: Sharpe, and its lead over SPY</div>` + table(["record, ranked by", ...c.tops.map(t => `best ${pct(t, 0)}`)], grid) + `<div class="muted" style="margin-top:6px">${r.cells_ahead} of ${r.cells.length} settings beat SPY.</div></div>` +
+    `<div class="card"><div class="label">What it would hold now</div>${r.passed ? "" : `<div class="explain">The strategy failed its test: this is not a recommendation.</div>`}` +
+    `<div class="muted">Holdings of ${esc(p.period)}, held from ${esc(p.since)} · best ${pct(now.top, 0)} on ${now.horizon / 4} year(s) · ${p.funds.length} filers, ${p.stocks.length} stocks</div>` +
+    table(["stock", "weight", "filers holding it"], p.stocks.slice(0, 20).map(x => [`<td>${esc(x.ticker || x.cusip)}</td>`, td(pct(x.weight)), td(x.funds)])) +
+    `<div class="label" style="margin-top:14px">Filers, best record first</div><div class="muted" style="font-size:12.5px">${p.funds.slice(0, 40).map(f => esc(f.name)).join(" · ")}${p.funds.length > 40 ? ` · and ${p.funds.length - 40} more` : ""}</div></div>`;
+}
 async function show(id, layer) {
-  document.getElementById("b13f").classList.remove("active");
+  mark("");
   document.querySelectorAll("#list .item").forEach(b => b.classList.toggle("active", b.dataset.id === id));
   history.replaceState(null, "", "/factors?id=" + encodeURIComponent(id));
   ONE = await fetch(`/api/factors/one?id=${encodeURIComponent(id)}`).then(x => x.json());
@@ -420,7 +457,9 @@ async function init() {
   drawList();
   const q = new URLSearchParams(location.search), want = q.get("id");
   document.getElementById("b13f").onclick = () => show13f("");
+  document.getElementById("bfollow").onclick = showFollow;
   if (q.get("view") === "13f") show13f(q.get("firm") || "");
+  else if (q.get("view") === "13f-follow") showFollow();
   else if (want) show(want, q.get("layer"));  // ?layer= links straight to one layer, or "record"
   else if (DATA.strategies.length) show(DATA.strategies[0].id);
   else document.getElementById("detail").innerHTML = `<div class="card"><div class="label">How a factor strategy reads here</div>` +

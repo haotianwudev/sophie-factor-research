@@ -10,7 +10,7 @@ from sophie_factor_research.panel.sync import format_status, last_status, rebuil
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
 Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate, and the factor attribution (alpha after Fama-French + momentum; `factor_data_sync` builds its data once). The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one.
-What institutional managers hold (Form 13F): `holdings_13f` reads the quarterly watchlist of the firms the user follows, `holdings_13f_sync` refreshes it. Positions are up to 4.5 months old and shorts are not reported: say so, and never present the list as a buy signal or a tested strategy. The firm list is the user's private file (firms.toml): never copy it into a repo or a published page."""
+What institutional managers hold (Form 13F): `holdings_13f` reads the quarterly watchlist of the firms the user follows, `holdings_13f_sync` refreshes it. Positions are up to 4.5 months old and shorts are not reported: say so, and never present the list as a buy signal or a tested strategy. The firm list is the user's private file (firms.toml): never copy it into a repo or a published page. `holdings_13f_follow` shows the rolling test of copying the filers with the best past records, how many beat the market and for how long: give its verdict (passed or failed) before any of its holdings."""
 
 ASK_BEFORE = ["equity_panel_sync", "holdings_13f_sync"]
 
@@ -110,6 +110,24 @@ def make_tools(home, settings=None) -> list:
             return f"Failed: {exc}\nNext: tell the user what is missing; the contact and the firm list are theirs to set."
         return "\n".join([f13.report(done), *([f"Frozen: {frozen}"] if frozen else []), watchlist.to_text(w),
                           'Next: holdings_13f(firm="...") for one firm in detail.'])
+
+    @tool
+    def holdings_13f_follow(rerun: bool = False) -> str:
+        """Do 13F filers who beat the market keep beating it? The rolling test of a strategy that copies the filers with
+        the best past records: its Sharpe against the market with settings chosen on the past only, every setting, how
+        many filers win and for how many years (beside luck), and what it would hold now. Use for "which managers
+        win consistently" or "how long do winners last". rerun=True: test again (about a minute, no network) after
+        its inputs or follow.toml changed."""
+        from sophie_factor_research.form13f import folder, follow
+
+        try:
+            r = follow.publish(home, folder(home.data_dir)) if rerun else follow.saved(home)
+        except ValueError as exc:
+            return f"Failed: {exc}\nNext: tell the user what is missing; README, \"Follow the winners\", says how the inputs are made."
+        if r is None:
+            return "No result yet.\nNext: holdings_13f_follow(rerun=True) runs the test."
+        return follow.to_text(r) + ("\nNext: record it on paper (holdings_13f_sync, freeze) before any money." if r["passed"] else
+                                    "\nNext: say that it failed; its holdings are not a recommendation. holdings_13f shows what the followed firms did.")
 
     @tool
     def factor_report(factors: list[str] | None = None, data: str = "sp500_qlib", start: str = "2006-01-01",
@@ -278,7 +296,7 @@ def make_tools(home, settings=None) -> list:
         except RuntimeError as exc:
             return f"Failed: {exc}"
 
-    return [equity_panel_status, equity_panel_sync, factor_data_sync, holdings_13f, holdings_13f_sync, factor_report, factor_strategy]
+    return [equity_panel_status, equity_panel_sync, factor_data_sync, holdings_13f, holdings_13f_sync, holdings_13f_follow, factor_report, factor_strategy]
 
 
 def _last_day(qlib_root: str) -> str:

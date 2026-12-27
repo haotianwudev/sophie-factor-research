@@ -178,6 +178,23 @@ In SOPHIE: `holdings_13f` and `holdings_13f_sync` (asks first). In the viewer: F
 Filings are cleaned before use: values still in thousands, repeated rows, amendments (counted only from their own date),
 splits, changed security codes, and firms that filed under another number or not at all (never shown as sales).
 
+### Follow the winners (`form13f/follow.py`)
+
+Do filers who beat the market keep beating it? Each quarter every filer is ranked on its past record and the best ones'
+largest stocks are copied, after the deadline and after costs. **It failed its rolling test** (Sharpe 0.29 against 0.67 for
+SPY, 2019-08 to 2026-12; 0 of 35 settings ahead): about a third of filers win in a year, and winners win again no more
+often than losers. Use it to read the evidence, not to trade.
+
+`uv run python -m sophie_factor_research.form13f.follow` (about a minute) or `holdings_13f_follow(rerun=True)` in SOPHIE; in the
+viewer: Factors, "13F: who keeps winning". It reads `<SOPHIE_QUANT_DATA>/form13f/follow/`: `levels.parquet`,
+`books.parquet`, `market.parquet` (columns in the module's docstring; you make them) and an optional `follow.toml`:
+
+```toml
+tops = [0.01, 0.02, 0.05, 0.10, 0.20]   # share of filers to follow
+horizons = [4, 8, 12, 20]               # quarters of record
+rules = ["lead", "wins"]                # size of the Sharpe lead, or share of one-year stretches won
+```
+
 ## Layer 1: the equity panel (`sophie_factor_research.panel`)
 
 ```
