@@ -122,6 +122,9 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
         m = _manifest(home)
         return 200, {"strategies": rows, "layers": LAYERS,
                      "panel": {"summary": m.get("summary"), "built_at": m.get("built_at")} if m else None}
+    if route == "/api/factors/13f":  # the last watchlist, written by form13f.sync
+        f = Path(home) / "quant" / "form13f_watchlist.json"
+        return 200, {"watchlist": json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None}
     if route == "/api/factors/one":
         sid = (qs.get("id") or [""])[0]
         if not ID_RE.match(sid):
@@ -163,6 +166,8 @@ BODY = r"""<div class="layout">
   <aside>
     <div class="label">Factor strategies</div>
     <div id="list" class="muted">Loading…</div>
+    <div class="label">Holdings</div>
+    <button class="item" id="b13f"><span class="t">13F watchlist</span><span class="m">what the firms you follow bought and sold</span></button>
     <div class="label">Equity panel</div>
     <div id="panel" class="muted" style="font-size:12px"></div>
   </aside>
@@ -357,7 +362,48 @@ function draw(active) {
   document.getElementById("recBtn").onclick = () => draw("record");
   document.getElementById("nlmBtn").onclick = () => draw("notebooklm");
 }
+const ACT = {new: "var(--green)", added: "var(--green)", cut: "var(--red)", sold: "var(--red)", held: "var(--muted)"};
+const act = a => `<span style="color:${ACT[a] || "inherit"};font-weight:600">${esc(a)}</span>`;
+const move = v => v == null ? "-" : (v > 0 ? "+" : "") + pct(v, 0);
+let W13 = null;
+async function show13f(firm) {
+  document.querySelectorAll("#list .item").forEach(b => b.classList.remove("active"));
+  document.getElementById("b13f").classList.add("active");
+  history.replaceState(null, "", "/factors?view=13f" + (firm ? "&firm=" + encodeURIComponent(firm) : ""));
+  if (!W13) W13 = (await fetch("/api/factors/13f").then(r => r.json())).watchlist;
+  const el = document.getElementById("detail"), w = W13;
+  if (!w) { el.innerHTML = `<div class="card muted">No watchlist yet. Ask SOPHIE to run holdings_13f_sync.</div>`; return; }
+  const r = w.firms.find(x => x.name === firm);
+  el.innerHTML = r ? firm13f(r, w) : overview13f(w);
+  el.querySelectorAll("[data-firm]").forEach(b => b.onclick = () => show13f(b.dataset.firm));
+}
+function overview13f(w) {
+  const names = (r, a) => esc(r.positions.filter(m => m.action === a).map(m => m.ticker || m.name).slice(0, 12).join(", ")) || "-";
+  const link = n => `<button class="btn sm" data-firm="${esc(n)}">${esc(n)}</button>`;
+  const rows = w.firms.map(r => r.status !== "ok"
+    ? `<tr><td style="white-space:normal">${link(r.name)}<div class="muted" style="font-size:11.5px;margin-top:3px">${esc(r.group)}</div></td><td colspan="6" style="white-space:normal">${esc(r.status)}: ${esc(r.message)}</td></tr>`
+    : `<tr><td style="white-space:normal">${link(r.name)}<div class="muted" style="font-size:11.5px;margin-top:3px">${esc(r.group)}</div></td><td class="num">${num(r.value / 1e9, 2)}</td><td class="num">${r.names}</td><td class="num">${pct(r.top10, 0)}</td>` +
+      `<td class="num">${pct(r.kept_1y, 0)}</td><td style="white-space:normal">${names(r, "new")}</td><td style="white-space:normal">${names(r, "sold")}</td></tr>`).join("");
+  const both = w.shared.map(s => `<tr><td>${esc(s.ticker || "-")}</td><td>${esc(s.name)}</td><td style="white-space:normal">${s.firms.map(f => `${esc(f.firm)} ${pct(f.weight)} ${act(f.action)}`).join("<br>")}</td><td class="num">${move(s.since)}</td></tr>`).join("");
+  return `<div class="card"><strong style="font-size:16px">13F watchlist: holdings of ${esc(w.period)}</strong>` +
+    `<div class="muted" style="margin-top:4px">Filing deadline ${esc(w.deadline)} · next ${esc(w.next_deadline)} · built ${esc(w.built.slice(0, 16))} · frozen: ${esc((w.logs || []).join(", ") || "none")}</div>` +
+    `<div class="explain">A reading list, not a signal. "Kept" is the share of last year's book in names still held: high means the filing delay matters less.</div>` +
+    `<div class="table-wrap"><table><thead><tr><th>firm</th><th>$bn</th><th>stocks</th><th>top 10</th><th>kept 1y</th><th>new</th><th>sold</th></tr></thead><tbody>${rows}</tbody></table></div></div>` +
+    `<div class="card"><div class="label">Among the main positions of several firms</div>` + (both ? `<div class="table-wrap"><table><thead><tr><th>ticker</th><th>name</th><th>held by (weight, action)</th><th>since quarter end</th></tr></thead><tbody>${both}</tbody></table></div>` : `<div class="muted">None this quarter.</div>`) + `</div>` + limits13f(w);
+}
+function limits13f(w) { return `<div class="card muted" style="font-size:12.5px">${w.limits.map(esc).join("<br>")}</div>`; }
+function firm13f(r, w) {
+  const back = `<button class="btn sm" data-firm="">All firms</button>`;
+  if (r.status !== "ok") return `<div class="card"><div class="head"><strong style="font-size:16px">${esc(r.name)}</strong><span class="end">${back}</span></div><div class="muted">${esc(r.message)}</div></div>`;
+  const rows = r.positions.map(m => `<tr><td>${esc(m.ticker || "-")}</td><td style="white-space:normal">${esc(m.name)}${m.ticker ? "" : ` <span class="muted">(${esc(m.cls)}; no US listing)</span>`}</td><td>${act(m.action)}${m.split ? " (split)" : ""}</td><td class="num">${move(m.change)}</td>` +
+    `<td class="num">${pct(m.weight)}</td><td class="num">${pct(m.weight_before)}</td><td class="num">${num(m.value / 1e6, 1)}</td><td class="num">${move(m.since)}</td></tr>`).join("");
+  const opts = r.options.length ? `<div class="label" style="margin-top:14px">Options, not in the weights</div><div class="muted">${r.options.map(o => `${esc(o.kind)} ${esc(o.ticker || o.name)} $${num(o.value / 1e6, 0)}m`).join(" · ")}</div>` : "";
+  return `<div class="card"><div class="head"><strong style="font-size:16px">${esc(r.name)}</strong><span class="end">${back}</span></div>` +
+    `<div class="muted" style="margin-top:4px">${esc(r.group)}${r.note ? " · " + esc(r.note) : ""} · filed ${esc(r.filed)}${r.amended ? " (amended)" : ""} · $${num(r.value / 1e9, 2)}bn in ${r.names} stocks · kept ${pct(r.kept_1q, 0)} / ${pct(r.kept_1y, 0)} / ${pct(r.kept_2y, 0)} after 1 quarter / 1 year / 2 years</div>` +
+    `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>ticker</th><th>name</th><th>action</th><th>shares</th><th>weight</th><th>before</th><th>$m</th><th>since quarter end</th></tr></thead><tbody>${rows}</tbody></table></div>${opts}</div>` + limits13f(w);
+}
 async function show(id, layer) {
+  document.getElementById("b13f").classList.remove("active");
   document.querySelectorAll("#list .item").forEach(b => b.classList.toggle("active", b.dataset.id === id));
   history.replaceState(null, "", "/factors?id=" + encodeURIComponent(id));
   ONE = await fetch(`/api/factors/one?id=${encodeURIComponent(id)}`).then(x => x.json());
@@ -373,7 +419,9 @@ async function init() {
   if (DATA.error) { document.getElementById("detail").innerHTML = `<div class="card err">${esc(DATA.error)}</div>`; return; }
   drawList();
   const q = new URLSearchParams(location.search), want = q.get("id");
-  if (want) show(want, q.get("layer"));  // ?layer= links straight to one layer, or "record"
+  document.getElementById("b13f").onclick = () => show13f("");
+  if (q.get("view") === "13f") show13f(q.get("firm") || "");
+  else if (want) show(want, q.get("layer"));  // ?layer= links straight to one layer, or "record"
   else if (DATA.strategies.length) show(DATA.strategies[0].id);
   else document.getElementById("detail").innerHTML = `<div class="card"><div class="label">How a factor strategy reads here</div>` +
     DATA.layers.map(l => `<p><strong>${esc(l[1])}.</strong> ${esc(l[2])}</p>`).join("") + `</div>`;

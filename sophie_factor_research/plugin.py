@@ -9,9 +9,10 @@ from sophie_factor_research.panel.sync import format_status, last_status, rebuil
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
 Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate, and the factor attribution (alpha after Fama-French + momentum; `factor_data_sync` builds its data once). The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
-Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one."""
+Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one.
+What institutional managers hold (Form 13F): `holdings_13f` reads the quarterly watchlist of the firms the user follows, `holdings_13f_sync` refreshes it. Positions are up to 4.5 months old and shorts are not reported: say so, and never present the list as a buy signal or a tested strategy. The firm list is the user's private file (firms.toml): never copy it into a repo or a published page."""
 
-ASK_BEFORE = ["equity_panel_sync"]
+ASK_BEFORE = ["equity_panel_sync", "holdings_13f_sync"]
 
 # shared by both tools and the CLI: how the panel becomes something the qlib engines read
 NEXT_QLIB = ('Next: quant_setup("build_qlib_data", dataset="sp500_bars", fundamentals="sp500_fund", '
@@ -69,6 +70,46 @@ def make_tools(home, settings=None) -> list:
         external.register(home, m)
         return (external.status(home) + "\nNext: backtests with engine qlib_ls now report `attribution` (capm, ff5_mom by "
                 "default); a factor set (capm, ff3, ff5_mom, aqr, jkp_themes) can be the optimizer's risk_model.")
+
+    @tool
+    def holdings_13f(firm: str = "", status_only: bool = False) -> str:
+        """The 13F watchlist: what each followed investment firm bought, added, cut and sold in its last quarterly
+        filing, how patient it is (share of last year's book still held), and the stocks several of them hold.
+        firm="name": every position of one firm. status_only=True: what is stored and the next filing deadline.
+        Read-only, no network."""
+        from sophie_factor_research.form13f import sync as f13
+        from sophie_factor_research.form13f import watchlist
+
+        if status_only:
+            return f13.status(home) + "\nNext: holdings_13f for the watchlist, holdings_13f_sync to refresh it."
+        w = f13.saved(home)
+        if w is None:
+            return f13.status(home) + "\nNext: holdings_13f_sync builds the watchlist (the user needs a firms.toml first)."
+        try:
+            return watchlist.to_text(w, firm) + "\nNext: " + ("read the filing or the company's own reports before any view."
+                                                              if firm else 'holdings_13f(firm="...") for one firm in detail.')
+        except ValueError as exc:
+            return f"Error: {exc}"
+
+    @tool
+    def holdings_13f_sync(download: bool = True, freeze: bool = False) -> str:
+        """Refresh the 13F watchlist from free SEC data: new quarterly files (about 100 MB each; nine on the first
+        run), the followed firms' newest filings straight from EDGAR, tickers from OpenFIGI, prices from yfinance.
+        Needs SEC_USER_AGENT in SOPHIE's .env, set by the user, and their firms.toml. download=False: skip the
+        quarterly files (enough on a deadline day). freeze=True: also save the quarter's watchlist for good, once,
+        after the deadline; do it only when the user asks. First run about 5 minutes, later under one."""
+        from sophie_factor_research.form13f import folder, watchlist
+        from sophie_factor_research.form13f import sync as f13
+        from sophie_factor_research.panel.sources import fetch_prices
+
+        root = folder(home.data_dir)
+        try:
+            done = f13.sync(root, download=download, log=lambda *_: None)
+            w, frozen = f13.publish(home, root, freeze=freeze, prices=fetch_prices)
+        except (SourceError, ValueError) as exc:
+            return f"Failed: {exc}\nNext: tell the user what is missing; the contact and the firm list are theirs to set."
+        return "\n".join([f13.report(done), *([f"Frozen: {frozen}"] if frozen else []), watchlist.to_text(w),
+                          'Next: holdings_13f(firm="...") for one firm in detail.'])
 
     @tool
     def factor_report(factors: list[str] | None = None, data: str = "sp500_qlib", start: str = "2006-01-01",
@@ -237,7 +278,7 @@ def make_tools(home, settings=None) -> list:
         except RuntimeError as exc:
             return f"Failed: {exc}"
 
-    return [equity_panel_status, equity_panel_sync, factor_data_sync, factor_report, factor_strategy]
+    return [equity_panel_status, equity_panel_sync, factor_data_sync, holdings_13f, holdings_13f_sync, factor_report, factor_strategy]
 
 
 def _last_day(qlib_root: str) -> str:

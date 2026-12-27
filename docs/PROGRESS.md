@@ -1,5 +1,24 @@
 # Progress (newest first)
 
+## 2026-12-26 — 0.11.0: Form 13F watchlist (what chosen firms bought and sold)
+
+**What changed**
+- **`form13f/`**, independent of the factor code (only `panel.sources._get` and `norm_symbol`): `store.py` parses the
+  SEC's quarterly files and single EDGAR filings into the same Parquet tables, `cusip.py` maps CUSIPs to tickers
+  (OpenFIGI, cached), `watchlist.py` compares two quarters, `sync.py` runs it all and is the CLI.
+- **Data fixes:** filers still reporting in thousands (found against the median price over all filers), repeated rows,
+  amendments counted only from their own date, share splits (the same jump at most holders), changed security codes,
+  notices ("reported by another manager") and missing filings, which are never shown as sales.
+- **Tools:** `holdings_13f` (reads) and `holdings_13f_sync` (asks first). **Viewer:** "13F watchlist" in the Factors tab.
+- **`firms.toml`** in the data folder is the user's own list and never belongs in this repo.
+- **Frozen log:** `--freeze` saves a quarter's watchlist once, after the deadline, for a later honest test.
+
+**Verified:** 50 tests (12 new, offline, made-up firms). On real data: 9 quarterly files (2024-09-30 to 2026-09-30); four
+firms' positions, purchases and sales equal to 13f.info's, except convertible bonds (not stock here) and one reverse
+split with a new code, which 13f.info shows as a sale plus a purchase; five filings identical through both routes.
+
+**Not done:** no backtest, so nothing here says the list makes money.
+
 ## 2026-12-25 — 0.10.1: factor_strategy checks every variant first (SOPHIE 0.28.17)
 
 - `factor_strategy` create and in_sample pass `check` (SOPHIE's `runner.check_spec`): a bad variant stops before

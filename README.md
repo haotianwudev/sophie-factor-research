@@ -145,6 +145,39 @@ variants (and walk-forward settings) tried; under 0.95 the in-sample pick is wit
 low volatility, max daily return, Amihud illiquidity, dollar volume) all have rank IC within 0.01 of zero; no
 price-only edge in large caps here. With the EDGAR fundamentals (2011-2026), earnings yield (rank IC 0.021, t 2.26) and size (0.034, t 4.62) clear the bar; the first accepted strategy, `value-ep` (ep + size, sector-neutral, OOS Sharpe 0.79 from 2021), is in effect a size bet, which survivors-only data flatters most.
 
+## Form 13F watchlist (`sophie_factor_research.form13f`)
+
+What the investment firms you choose bought, added, cut and sold each quarter, from free SEC data. A reading aid, not a
+signal: positions are up to 4.5 months old and short positions are not reported.
+
+1. Set `SEC_USER_AGENT` in SOPHIE's `.env` (the SEC asks for a contact).
+2. Create `<SOPHIE_QUANT_DATA>/form13f/firms.toml`:
+
+```toml
+[[firm]]
+name = "Berkshire Hathaway"
+cik = 1067983        # the SEC filer number
+group = "patient"    # free text
+top = 10             # its largest positions that count as ideas (0 = all)
+# former = [123456]  # older filer numbers of the same firm
+
+[tickers]            # for a security OpenFIGI cannot match: CUSIP = ticker
+```
+
+3. Run it (the first time downloads nine quarterly files, about 850 MB):
+
+```bash
+uv run python -m sophie_factor_research.form13f.sync                # files, new filings, tickers, watchlist
+uv run python -m sophie_factor_research.form13f.sync --no-download   # deadline day: newest filings only
+uv run python -m sophie_factor_research.form13f.sync --freeze        # also save the quarter for good
+```
+
+In SOPHIE: `holdings_13f` and `holdings_13f_sync` (asks first). In the viewer: Factors, "13F watchlist". An
+`OPENFIGI_API_KEY` (free) makes the first ticker lookup faster.
+
+Filings are cleaned before use: values still in thousands, repeated rows, amendments (counted only from their own date),
+splits, changed security codes, and firms that filed under another number or not at all (never shown as sales).
+
 ## Layer 1: the equity panel (`sophie_factor_research.panel`)
 
 ```
