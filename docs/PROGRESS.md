@@ -1,5 +1,12 @@
 # Progress (newest first)
 
+## 2026-12-28 — 0.15.0: follows the nine research steps; layers are entries
+
+- `factor_strategy` refuses to set up a strategy while its project is at steps 1 to 4 (SOPHIE's `projects/steps.py`); the prompt says which
+  steps the tools cover. Projects without a step work as before.
+- The Factors tab's layers are entries in `LAYERS` (`value` and `panel`) instead of one long if-chain. Needs SOPHIE 0.30.0 (plugin kit 3).
+- **Verified:** the full suite; all 35 real layer panels compared with 0.14.1, the same.
+
 ## 2026-12-28 — 0.14.1: a fix from review
 
 - A strategy opened from the project's own page keeps that project chosen (`?project=`).

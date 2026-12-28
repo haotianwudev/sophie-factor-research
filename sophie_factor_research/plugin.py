@@ -8,6 +8,7 @@ from sophie_factor_research.panel.sources import SourceError
 from sophie_factor_research.panel.sync import format_status, last_status, rebuild_qlib, register_with_sophie, sync_equity_panel
 
 PROMPT = """## Factor research (S&P 500 equity panel, qlib_ls)
+A new idea follows the nine research steps (`research/rules` in your own wiki): the question, how others did it, the choice and the data check come first, in the project's plan and methods pages; the order below is steps 5 to 7.
 Order for a factor long/short study: `equity_panel_status` -> `factor_report` (single factors: is each real?) -> `backtest_guide("qlib_ls")` -> a `factor_strategy` (create with a hypothesis and kill criteria -> in_sample -> ONE holdout -> report), or a quick `backtest` with engine qlib_ls and an oos_start. A factor (qlib_ls) strategy is always `factor_strategy`, never `option_study` (that is for option strategies). In a project with the `factor-ls-protocol` skill, read and follow it. Report rank IC, quintiles, legs, beta, then return after costs, with every warning and the pass gate, and the factor attribution (alpha after Fama-French + momentum; `factor_data_sync` builds its data once). The guide lists the models (composite, ic_weighted, lgbm), filters, sector options and the optimizer. The record (STRATEGY.md) and the viewer's Factors tab show the strategy layer by layer.
 Factor and long/short stock research reads the equity panel: datasets sp500_bars, sp500_fund, sp500_membership, and the qlib folder sp500_qlib built from them. Call `equity_panel_status` before such work; `equity_panel_sync` rebuilds the panel. Its prices are survivors only (no delisted stocks): say so with every result. EDGAR fundamentals need SEC_USER_AGENT in .env: a contact only the user gives (config_set); never guess one.
 What institutional managers hold (Form 13F): `holdings_13f` reads the quarterly watchlist of the firms the user follows, `holdings_13f_sync` refreshes it. Positions are up to 4.5 months old and shorts are not reported: say so, and never present the list as a buy signal or a tested strategy. The firm list is the user's private file (firms.toml): never copy it into a repo or a published page. `holdings_13f_follow` shows the rolling test of copying the filers with the best past records, how many beat the market and for how long: give its verdict (passed or failed) before any of its holdings. `holdings_13f_paper` keeps a forward test on paper of chosen filers beside random ones: call it the day after each filing deadline, and never read a short record as skill."""
@@ -222,6 +223,10 @@ def make_tools(home, settings=None) -> list:
                     return f"No factor strategies in {base_dir}. Next: factor_strategy(action='create', ...)."
                 return "\n".join(f"- {r['name']} [{r['status']}] {r['hypothesis']}" for r in rows)
             if action == "create":
+                from sophie_code.projects.steps import study_gate
+
+                if no := study_gate(settings):
+                    return no
                 spec = dict(base or {})
                 spec.setdefault("engine", "qlib_ls")
                 if spec["engine"] != "qlib_ls":
@@ -325,7 +330,7 @@ def load(ctx):
     from sophie_code.extensions.plugins import Plugin, needs, require_api
     from sophie_code.quant.home import QuantHome
 
-    require_api(2, "sophie-factor-research")
+    require_api(3, "sophie-factor-research")
     if not needs("duckdb"):  # the quant extra: the registry reads Parquet through it
         return None
     home = QuantHome.from_settings(ctx.settings)

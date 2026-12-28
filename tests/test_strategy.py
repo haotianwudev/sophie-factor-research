@@ -220,3 +220,22 @@ def test_a_strategy_on_another_dataset_does_not_borrow_the_panels_data(tmp_path,
     panel = {"hash": "PANELHASH", "counts": {"symbols_with_prices": 600}}
     text = strategy.render(st, FakeStore(), panel, data_about="China A-shares, CSI 300")
     assert "PANELHASH" not in text and "The point-in-time S&P 500 panel" not in text and "`cn_qlib`: China A-shares" in text
+
+def test_a_study_waits_for_the_research_steps_before_it(tmp_path):
+    from types import SimpleNamespace
+
+    from sophie_code.projects.store import ProjectStore
+    from sophie_code.quant.home import QuantHome
+
+    from sophie_factor_research.plugin import make_tools
+
+    home = tmp_path / "home"
+    ps = ProjectStore(home)
+    ps.create("idea")
+    ps.update("idea", kind="factors", step=2)
+    settings = SimpleNamespace(home=home, project="idea", wiki_dir=None, self_wiki_dir=None)
+    qhome = QuantHome(root=home / "quant", data_dir=home / "quant" / "data", qlib_python=home)
+    tool = {t.name: t for t in make_tools(qhome, settings)}["factor_strategy"]
+    assert "step 2 of 9" in tool.invoke({"action": "create", "name": "early"})
+    ps.update("idea", step=5)
+    assert "of 9" not in tool.invoke({"action": "create", "name": "early"})  # refused for other reasons, not for the step

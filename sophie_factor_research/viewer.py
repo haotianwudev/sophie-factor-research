@@ -220,68 +220,89 @@ function focusRun(st) {  // the holdout run when there is one, else the first in
   const is = st.runs.in_sample || {}, k = Object.keys(is)[0];
   return k ? {id: is[k], label: `in-sample · ${k}`} : null;
 }
-function layerValue(key) {
-  const st = ONE.strategy, m = (RUN && RUN.metrics) || {}, man = ONE.manifest, rep = ONE.report;
-  const c = man ? man.counts || {} : {};
-  switch (key) {
-    case "data": if (ONE.data_about) return [(st.base || {}).data || "-", "own qlib folder", "ok"];
+// ---- the layers of a strategy: `value` is the button ([value, note, ok | warn | off]), `panel` what opens under it. The
+// record's layer list (strategy.py: LAYERS) sets their order; a new layer is an entry there and one here.
+// Both get {st: the strategy, m: the charted run's metrics, man: the panel's manifest, c: its counts, rep: the factor report}.
+const layerData = () => { const man = ONE.manifest; return {st: ONE.strategy, m: (RUN && RUN.metrics) || {}, man, c: (man && man.counts) || {}, rep: ONE.report}; };
+const NOT_RUN = `<div class="muted">Not run yet.</div>`;
+const LAYERS = {
+  data: {
+    value({st, m, man, c, rep}) {
+      if (ONE.data_about) return [(st.base || {}).data || "-", "own qlib folder", "ok"];
       return man ? [c.symbols_with_prices + " stocks", `${c.members_without_prices} delisted missing`, "warn"] : ["-", "panel not built", "off"];
-    case "factors": {  // the charted run's own factors (the variant shown), else the base spec's
-      const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];
-      const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
-      return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"]; }
-    case "model": return RUN ? ["IC " + num(m.ic_mean), (m.model || "composite") + " · t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
-    case "filter": return RUN && m.eligible_avg != null ? [Math.round(m.eligible_avg) + " eligible", "per rebalance, after filters", "ok"]
-      : [(st.base.params || {}).market || "sp500", "point-in-time members", "ok"];
-    case "portfolio": return RUN ? [Math.round(m.avg_names_per_side || 0) + " per side", "turnover " + num(m.avg_turnover, 2), "ok"] : ["-", "not run", "off"];
-    case "backtest": { const oos = (st.runs.holdout || {}).out_of_sample;
-      return oos ? ["OOS CAGR " + pct(oos.cagr), "Sharpe " + num(oos.sharpe, 2), st.status === "accepted" ? "ok" : "warn"]
-        : RUN ? ["CAGR " + pct(m.cagr), "in-sample", "warn"] : ["-", "not run", "off"]; }
-    case "paper": return ["not built", "plan step 7", "off"];
-  }
-}
-function layerPanel(key) {
-  const st = ONE.strategy, m = (RUN && RUN.metrics) || {}, text = Object.fromEntries(ONE.layers.map(l => [l[0], l[2]]));
-  let body = "";
-  if (key === "data") {
-    const man = ONE.manifest;
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
     if (ONE.data_about) body = `<div class="muted">Dataset <code>${esc((st.base || {}).data)}</code>${ONE.data_desc ? ": " + esc(ONE.data_desc) : ""}</div>`;
     else if (!man) body = `<div class="muted">The equity panel has not been built.</div>`;
     else {
-      const c = man.counts || {};
       const checks = Object.values(man.checks || {}).flat().filter(r => r.rows);
-      body = `<div class="kpis">` + [["stocks with prices", c.symbols_with_prices], ["index members", c.members], ["delisted, no prices", c.members_without_prices], ["fundamental rows", c.fundamental_rows]].map(([l, v]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("") + `</div>` +
+      body = kpis([["stocks with prices", c.symbols_with_prices], ["index members", c.members], ["delisted, no prices", c.members_without_prices], ["fundamental rows", c.fundamental_rows]]) +
         `<div class="label" style="margin-top:14px">Cleaning</div><div class="table-wrap"><table><thead><tr><th>check</th><th>action</th><th>rows</th><th>what</th></tr></thead><tbody>` +
         checks.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.action)}</td><td>${Number(r.rows).toLocaleString()}</td><td>${esc(r.about)}</td></tr>`).join("") + `</tbody></table></div>` +
         `<p class="muted">${esc(man.survivorship || "")}</p>`;
     }
-  } else if (key === "factors") {
-    const rep = ONE.report;
+    return body;
+    },
+  },
+  factors: {
+    value({st, m, man, c, rep}) {
+      const f = (RUN && RUN.params && RUN.params.factors) || (st.base.params || {}).factors || [];
+      const ic = rep && rep.factors && rep.factors.composite ? rep.factors.composite.ic_mean : null;
+      return [f.length + " factor" + (f.length === 1 ? "" : "s"), ic == null ? "no report yet" : "composite IC " + num(ic), ic == null ? "off" : Math.abs(ic) >= 0.02 ? "ok" : "warn"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
     body = rep ? `<div class="muted">Single-factor research on ${esc(rep.start)} to ${esc(rep.end)} (in-sample), ${rep.periods} periods.</div>` +
       `<div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>factor</th><th>what it captures</th><th>rank IC</th><th>IC t</th><th>hit</th><th>Q5-Q1</th><th>autocorr</th></tr></thead><tbody>` +
       Object.entries(rep.factors).map(([n, r]) => `<tr><td>${esc(n)}</td><td style="white-space:normal">${esc(r.about)}</td><td class="num">${num(r.ic_mean)}</td><td class="num">${num(r.ic_t, 2)}</td><td class="num">${pct(r.ic_hit, 0)}</td><td class="num">${pct(r.q5_minus_q1, 2)}</td><td class="num">${num(r.rank_autocorr, 2)}</td></tr>`).join("") + `</tbody></table></div>` +
       `<div class="label" style="margin-top:14px">Rank IC of each factor, in-sample</div>` + bars(Object.entries(rep.factors).map(([n, r]) => [n, r.ic_mean]), {fmt: v => num(v)})
       : `<div class="muted">No factor report yet (factor_strategy in_sample runs one).</div>`;
-  } else if (key === "model") {
+    return body;
+    },
+  },
+  model: {
+    value({st, m, man, c, rep}) {
+      return RUN ? ["IC " + num(m.ic_mean), (m.model || "composite") + " · t " + num(m.ic_t, 2), (m.ic_mean || 0) >= 0.02 ? "ok" : "warn"] : ["-", "not run", "off"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
     if (RUN) {
       const byYear = {}; RUN.ic.forEach(([d, v]) => { if (v != null) (byYear[d.slice(0, 4)] ||= []).push(v); });
-      body = `<div class="kpis">` + [["mean rank IC", num(m.ic_mean)], ["IC t-stat", num(m.ic_t, 2)], ["IC > 0", pct(m.ic_hit, 0)], ["IC IR (annual)", num(m.ic_ir, 2)]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+      body = kpis([["mean rank IC", num(m.ic_mean)], ["IC t-stat", num(m.ic_t, 2)], ["IC > 0", pct(m.ic_hit, 0)], ["IC IR (annual)", num(m.ic_ir, 2)]]) +
         `<div class="label" style="margin-top:14px">Composite rank IC by year (${esc(RUN.label)})</div>` + bars(Object.entries(byYear).map(([y, v]) => [y, v.reduce((a, b) => a + b, 0) / v.length]), {fmt: v => num(v, 2)}) +
         `<div class="label" style="margin-top:14px">Each factor's rank IC inside the model's universe</div>` + bars(Object.entries(m.factor_rank_ic || {}), {fmt: v => num(v)}) +
         (m.feature_importance ? `<div class="label" style="margin-top:14px">LightGBM feature importance (gain share, mean over ${(m.retrains || []).length} yearly retrains)</div>` + bars(Object.entries(m.feature_importance), {fmt: v => pct(v, 0)}) : "") +
         (m.factor_weights_mean ? `<div class="label" style="margin-top:14px">Mean IC weight of each factor (trailing, finished windows only)</div>` + bars(Object.entries(m.factor_weights_mean), {fmt: v => pct(v, 0)}) : "") +
         `<p class="muted">Model <code>${esc(m.model || "composite")}</code>${m.neutralize === "sector" ? " · ranks demeaned within sector" : ""}.</p>`;
-    } else body = `<div class="muted">Not run yet.</div>`;
-  } else if (key === "filter") {
+    } else body = NOT_RUN;
+    return body;
+    },
+  },
+  filter: {
+    value({st, m, man, c, rep}) {
+      return RUN && m.eligible_avg != null ? [Math.round(m.eligible_avg) + " eligible", "per rebalance, after filters", "ok"]
+      : [(st.base.params || {}).market || "sp500", "point-in-time members", "ok"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
     const q = (st.base.params || {}).quantile || 0.2;
-    body = RUN ? (m.filter_excluded_avg ? `<div class="kpis">` + [["eligible per rebalance", Math.round(m.eligible_avg)]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+    body = RUN ? (m.filter_excluded_avg ? kpis([["eligible per rebalance", Math.round(m.eligible_avg)]]) +
         `<div class="label" style="margin-top:14px">Index members each filter excluded, on average per rebalance (each filter on its own)</div>` +
         bars(Object.entries(m.filter_excluded_avg), {fmt: v => Math.round(v)}) : "") +
       `<div class="label" style="margin-top:14px">Names held per side at each rebalance</div>` +
       lines([{name: "names per side", points: RUN.periods.map(p => [p.date, p.n_long])}], {fmt: v => v.toFixed(0), h: 200})
-      : `<div class="muted">Not run yet.</div>`;
-  } else if (key === "portfolio") {
-    body = RUN ? `<div class="kpis">` + [["names per side", Math.round(m.avg_names_per_side || 0)], ["turnover / rebalance", num(m.avg_turnover, 2)], ["beta to SPY", num(m.beta, 2)], ["rebalances", m.rebalances]].map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("") + `</div>` +
+      : NOT_RUN;
+    return body;
+    },
+  },
+  portfolio: {
+    value({st, m, man, c, rep}) {
+      return RUN ? [Math.round(m.avg_names_per_side || 0) + " per side", "turnover " + num(m.avg_turnover, 2), "ok"] : ["-", "not run", "off"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
+    body = RUN ? kpis([["names per side", Math.round(m.avg_names_per_side || 0)], ["turnover / rebalance", num(m.avg_turnover, 2)], ["beta to SPY", num(m.beta, 2)], ["rebalances", m.rebalances]]) +
       (m.exposures ? `<div class="label" style="margin-top:14px">What the book bets on: style exposure, long basket's mean rank minus the short basket's (-1..1; + = higher values: size below 0 = smaller stocks)</div>` +
         bars(Object.entries(m.exposures).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])), {fmt: v => (v >= 0 ? "+" : "") + v.toFixed(2)}) : "") +
       `<div class="label" style="margin-top:14px">Mean return per period by quintile of the score (Q5 = top, held long; Q1 = bottom, held short)</div>` + bars(Object.entries(RUN.quintiles)) +
@@ -289,8 +310,18 @@ function layerPanel(key) {
         bars(Object.entries(m.optimizer.binding_share || {}), {fmt: v => pct(v, 0)}) : "") +
       `<div class="label" style="margin-top:14px">Turnover at each rebalance (share of equity, both sides)</div>` +
       lines([{name: "turnover", points: RUN.periods.map(p => [p.date, p.turnover])}], {fmt: v => v.toFixed(2), h: 180})
-      : `<div class="muted">Not run yet.</div>`;
-  } else if (key === "backtest") {
+      : NOT_RUN;
+    return body;
+    },
+  },
+  backtest: {
+    value({st, m, man, c, rep}) {
+      const oos = (st.runs.holdout || {}).out_of_sample;
+      return oos ? ["OOS CAGR " + pct(oos.cagr), "Sharpe " + num(oos.sharpe, 2), st.status === "accepted" ? "ok" : "warn"]
+        : RUN ? ["CAGR " + pct(m.cagr), "in-sample", "warn"] : ["-", "not run", "off"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
     if (RUN) {
       const oos = (st.runs.holdout || {}).out_of_sample, v = st.verdict;
       const cut = st.runs.holdout ? st.holdout_start : null;
@@ -299,8 +330,8 @@ function layerPanel(key) {
         `<div class="label" style="margin-top:14px">Each basket's own growth, and SPY: the book earns the long basket minus the short basket</div>` +
         lines([{name: "long basket", points: RUN.long}, {name: "short basket", points: RUN.short},
                {name: "SPY", points: RUN.bench}], {cut, h: 240}) +
-        `<div class="kpis">` + [["CAGR", pct(m.cagr)], ["Sharpe", num(m.sharpe, 2)], ["max drawdown", pct(m.max_drawdown)], ["cost drag / yr", pct(m.cost_drag_ann)], ["borrow / yr", pct(m.borrow_drag_ann)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l} (whole run)</span></div>`).join("") + `</div>` +
-        (oos ? `<div class="label" style="margin-top:14px">Holdout, out of sample from ${esc(st.holdout_start)}</div><div class="kpis">` + [["CAGR", pct(oos.cagr)], ["Sharpe", num(oos.sharpe, 2)], ["PSR", num(oos.psr, 2)], ["max drawdown", pct(oos.max_drawdown)]].map(([l, x]) => `<div class="kpi"><b>${x}</b><span>${l}</span></div>`).join("") + `</div>` : "") +
+        kpis([["CAGR", pct(m.cagr)], ["Sharpe", num(m.sharpe, 2)], ["max drawdown", pct(m.max_drawdown)], ["cost drag / yr", pct(m.cost_drag_ann)], ["borrow / yr", pct(m.borrow_drag_ann)]].map(([l, x]) => [l + " (whole run)", x])) +
+        (oos ? `<div class="label" style="margin-top:14px">Holdout, out of sample from ${esc(st.holdout_start)}</div>` + kpis([["CAGR", pct(oos.cagr)], ["Sharpe", num(oos.sharpe, 2)], ["PSR", num(oos.psr, 2)], ["max drawdown", pct(oos.max_drawdown)]]) : "") +
         (v ? `<div class="label" style="margin-top:14px">Kill criteria: ${v.pass ? "<span style='color:var(--green)'>ACCEPTED</span>" : "<span style='color:var(--red)'>REJECTED</span>"}</div><div class="table-wrap"><table><thead><tr><th>criterion</th><th>value</th><th>target</th><th>pass</th></tr></thead><tbody>` +
           v.criteria.map(c => `<tr><td>${esc(c.criterion)}</td><td class="num">${num(c.value)}</td><td class="num">${num(c.target)}</td><td>${c.pass ? "yes" : "no"}</td></tr>`).join("") + `</tbody></table></div>` : "") +
         (st.selection && st.selection.dsr_in_sample != null ? `<div class="label" style="margin-top:14px">Selection</div><p>` +
@@ -309,9 +340,25 @@ function layerPanel(key) {
         (m.gate ? `<div class="label" style="margin-top:14px">Pass gate: ${m.gate.pass ? "<span style='color:var(--green)'>passed</span>" : "<span style='color:var(--red)'>not passed</span>"} (a reading aid; the kill criteria decide)</div><div class="table-wrap"><table><thead><tr><th>check</th><th>value</th><th>pass</th><th>asks</th></tr></thead><tbody>` +
           m.gate.checks.map(c => `<tr><td>${esc(c.check)}</td><td class="num">${num(c.value)}</td><td>${c.pass ? "yes" : "no"}</td><td style="white-space:normal">${esc(c.about)}</td></tr>`).join("") + `</tbody></table></div>` : "") +
         ((RUN.warnings || []).length ? `<div class="label" style="margin-top:14px">Warnings</div>` + RUN.warnings.map(w => `<div class="err">• ${esc(w)}</div>`).join("") : "");
-    } else body = `<div class="muted">Not run yet.</div>`;
-  } else body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;
-  return `<div class="card"><div class="label">${esc(ONE.layers.find(l => l[0] === key)[1])}</div><div class="explain">${esc(key === "data" && ONE.data_about ? ONE.data_about : text[key])}</div>${body}</div>`;
+    } else body = NOT_RUN;
+    return body;
+    },
+  },
+  paper: {
+    value({st, m, man, c, rep}) {
+      return ["not built", "plan step 7", "off"];
+    },
+    panel({st, m, man, c, rep}) {
+    let body = "";
+    body = `<div class="muted">Paper trading is not built yet (plan step 7).</div>`;
+    return body;
+    },
+  },
+};
+const layerValue = key => LAYERS[key] ? LAYERS[key].value(layerData()) : ["-", "no view yet", "off"];
+function layerPanel(key) {
+  const [, title, text] = ONE.layers.find(l => l[0] === key);
+  return `<div class="card"><div class="label">${esc(title)}</div><div class="explain">${esc(key === "data" && ONE.data_about ? ONE.data_about : text)}</div>${LAYERS[key] ? LAYERS[key].panel(layerData()) : ""}</div>`;
 }
 function nlmPanel() {  // NotebookLM's explanations of this strategy (explain.py), filed by factor_strategy save_explanation
   const ex = ONE.explained || {}, st = ONE.strategy;
