@@ -85,7 +85,7 @@ through the `sophie_code.quant_engines` entry point and runs out of process in q
 ```
 Any qlib folder registered as a dataset works, not only the panel's: `cn_qlib` (China A-shares, the community build
 from chenditc/investment_data, CSI 300/500/800 point-in-time membership, price fields only) is the worked example in
-project `cn-factor-ls`, strategy `csi300-price`. backtest_guide's "Other markets" has its units and caveats.
+a local project (strategy `csi300-price`). backtest_guide's "Other markets" has its units and caveats.
 
 ls/worker/factors.py   FACTORS: name -> qlib expression, sign (higher = better), fields needed, what it captures
 ls/worker/filters.py   FILTERS: name -> qlib expression, comparison, default threshold, fields needed (layer 3)

@@ -1,12 +1,12 @@
 [project]
 name = "sophie-factor-research"
-version = "0.13.0"
+version = "0.14.0"
 description = "Factor long/short research for SOPHIE: point-in-time equity data, factors, models, portfolios, backtests and paper trading on qlib."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 # What this package imports itself. It runs with SOPHIE (sophie-code with its quant extra: pandas, pyarrow,
-# duckdb, the quant engines, qlib's environment), plugin kit 1 (sophie-code 0.28.0+). SOPHIE installs it as its `factor` extra, so sophie-code is NOT
+# duckdb, the quant engines, qlib's environment), plugin kit 2 (sophie-code 0.29.0+). SOPHIE installs it as its `factor` extra, so sophie-code is NOT
 # a dependency here (that would be a cycle); it is in the dev group below.
 dependencies = ["yfinance>=0.2.50", "beautifulsoup4>=4.12", "requests>=2.31"]
 
@@ -27,7 +27,7 @@ factors = "sophie_factor_research.viewer:tab"
 # Develop and test on its own: SOPHIE from GitHub, with the quant extra (datasets, engines, runner).
 # lightgbm (+ scikit-learn, its sklearn API) and cvxpy: the model and optimizer tests (in production they run in qlib's environment, which has both)
 # toraniko + polars: the toraniko risk model's tests (in production installed in qlib's environment, see riskmodel.INSTALL_HINT)
-dev = ["sophie-code[quant]>=0.28.0", "pytest>=8", "lightgbm>=4", "scikit-learn>=1.3", "cvxpy>=1.5", "polars>=1.0",
+dev = ["sophie-code[quant]>=0.29.0", "pytest>=8", "lightgbm>=4", "scikit-learn>=1.3", "cvxpy>=1.5", "polars>=1.0",
        "toraniko>=1.1.1"]
 
 [tool.uv]

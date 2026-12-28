@@ -325,7 +325,7 @@ def load(ctx):
     from sophie_code.extensions.plugins import Plugin, needs, require_api
     from sophie_code.quant.home import QuantHome
 
-    require_api(1, "sophie-factor-research")
+    require_api(2, "sophie-factor-research")
     if not needs("duckdb"):  # the quant extra: the registry reads Parquet through it
         return None
     home = QuantHome.from_settings(ctx.settings)

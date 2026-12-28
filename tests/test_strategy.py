@@ -73,7 +73,8 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "run_spec", fake_run)
     monkeypatch.setattr(runner, "check_spec", lambda h, s: [])  # the stand-in runs: nothing to check
     monkeypatch.setattr(rep_mod, "run_report", fake_report)
-    monkeypatch.setattr("sophie_code.quant.store.RunStore", lambda h: store)
+    fake = type("RunStore", (), {"__new__": lambda cls, h: store, "open": staticmethod(lambda h: store)})
+    monkeypatch.setattr("sophie_code.quant.store.RunStore", fake)
     monkeypatch.setattr("sophie_code.quant.datasets.get", lambda h, name: SimpleNamespace(name=name, path="x"))
     tool = {t.name: t for t in plugin.make_tools(qhome, settings)}["factor_strategy"]
     return tool, calls, store, home_dir
@@ -129,6 +130,9 @@ def test_factors_tab_api(tmp_path, monkeypatch):
     (run_dir / "result.json").write_text(json.dumps({"metrics": M, "notes": [], "warnings": ["w1"]}))
     code, data = viewer.api("/api/factors", {}, home_dir, None)
     assert code == 200 and data["strategies"][0]["id"] == "p1/rev-test" and len(data["layers"]) == 7
+    assert viewer.api("/api/factors", {"project": ["another"]}, home_dir, None)[1]["strategies"] == []
+    assert viewer.api("/api/factors", {"project": ["../x"]}, home_dir, None)[0] == 400
+    assert viewer.project_studies(home_dir, "p1")[0]["href"] == "/factors?id=p1/rev-test" and viewer.tab().kind == "factors"
     code, one = viewer.api("/api/factors/one", {"id": ["p1/rev-test"]}, home_dir, None)
     assert code == 200 and one["strategy"]["name"] == "rev-test" and "## Summary" in one["record"]
     assert one["report"]["factors"]["rev_1m"]["ic_mean"] == pytest.approx(0.008)
@@ -209,7 +213,6 @@ def test_tab_script_has_no_code_hidden_after_a_line_comment():
 
 
 def test_a_strategy_on_another_dataset_does_not_borrow_the_panels_data(tmp_path, monkeypatch):
-    home = SimpleNamespace(root=tmp_path / "quant", data_dir=tmp_path / "big")
     st = strategy.FactorStrategy.create(tmp_path / "s", "cn", "Last month's losers beat its winners in A-shares, because retail traders overreact.",
                                         {"engine": "qlib_ls", "data": "cn_qlib", "start": "2010-01-01",
                                          "end": "2026-12-21", "params": {"market": "csi300"}}, {}, KILL, "2021-01-01")

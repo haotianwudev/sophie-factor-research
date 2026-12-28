@@ -1,5 +1,12 @@
 # Progress (newest first)
 
+## 2026-12-28 — 0.14.0: the Factors tab shows one project at a time
+
+- `ViewerTab(kind="factors")`: SOPHIE's project bar chooses the project (`?project=<slug>`). A project's wiki pages open in the tab; the
+  holdings pages show for all projects, or for a project whose `views` name `13f`.
+- Charts and badges come from the core, not a second copy. Needs SOPHIE 0.29.0 (plugin kit 2). No engine change.
+- **Verified:** the full suite against the current core; every project in the real viewer.
+
 ## 2026-12-27 — 0.13.0: a paper record of copied 13F filers
 
 **What changed**

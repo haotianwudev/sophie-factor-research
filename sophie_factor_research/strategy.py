@@ -62,6 +62,10 @@ def strategy_dirs(home: Path):
     return _core.study_dirs(home, FALLBACK, FactorStrategy.KIND)
 
 
+def study_rows(home: Path, project: str = "") -> list[dict]:
+    return _core.study_rows(home, FALLBACK, FactorStrategy.KIND, project)
+
+
 # ---- STRATEGY.md ------------------------------------------------------------------------------------------------
 
 RESULT_COLS = [("ic_mean", "rank IC", "{:.3f}"), ("ic_t", "IC t", "{:.2f}"), ("q5_minus_q1", "Q5-Q1", "{:.2%}"),
@@ -200,7 +204,7 @@ def render(st: FactorStrategy, store, manifest: dict | None = None, report: dict
         lines.append("What the book bets on (style exposures: the long basket's mean rank minus the short basket's, -1..1; "
                      "+ = higher values of the factor, so size below 0 = smaller stocks): "
                      + ", ".join(f"{f} {v:+.2f}" for f, v in ex)
-                     + (f"; out of sample: " + ", ".join(f"{f} {v:+.2f}" for f, v in sorted(fm['exposures_oos'].items(), key=lambda kv: -abs(kv[1])))
+                     + ("; out of sample: " + ", ".join(f"{f} {v:+.2f}" for f, v in sorted(fm['exposures_oos'].items(), key=lambda kv: -abs(kv[1])))
                         if fm.get("exposures_oos") else "") + f" (run `{focus['run_id']}`).")
     lines += ["", "## Costs and execution", LAYER_TEXT["backtest"] + f" Rebalance {p.get('rebalance', 'M')}, lag {p.get('lag', 1)} "
               f"day(s), {p.get('cost_bps', 5)} bp per side, borrow {p.get('borrow_bps', 50)} bp a year."]
