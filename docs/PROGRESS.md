@@ -1,5 +1,10 @@
 # Progress (newest first)
 
+## 2026-12-28 — 0.14.1: a fix from review
+
+- A strategy opened from the project's own page keeps that project chosen (`?project=`).
+- **Verified:** the full suite against the current core; the real viewer.
+
 ## 2026-12-28 — 0.14.0: the Factors tab shows one project at a time
 
 - `ViewerTab(kind="factors")`: SOPHIE's project bar chooses the project (`?project=<slug>`). A project's wiki pages open in the tab; the

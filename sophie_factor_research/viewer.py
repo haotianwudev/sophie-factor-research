@@ -462,7 +462,7 @@ def project_studies(home, project: str) -> list[dict]:
     """For the project's own page in the viewer."""
     from sophie_factor_research.strategy import study_rows
 
-    return [{"name": s["name"], "status": s["status"], "note": s["hypothesis"], "href": f"/factors?id={s['id']}"} for s in study_rows(home, project)]
+    return [{"name": s["name"], "status": s["status"], "note": s["hypothesis"], "href": f"/factors?project={project}&id={s['id']}"} for s in study_rows(home, project)]
 
 
 def tab():

@@ -132,7 +132,7 @@ def test_factors_tab_api(tmp_path, monkeypatch):
     assert code == 200 and data["strategies"][0]["id"] == "p1/rev-test" and len(data["layers"]) == 7
     assert viewer.api("/api/factors", {"project": ["another"]}, home_dir, None)[1]["strategies"] == []
     assert viewer.api("/api/factors", {"project": ["../x"]}, home_dir, None)[0] == 400
-    assert viewer.project_studies(home_dir, "p1")[0]["href"] == "/factors?id=p1/rev-test" and viewer.tab().kind == "factors"
+    assert viewer.project_studies(home_dir, "p1")[0]["href"] == "/factors?project=p1&id=p1/rev-test" and viewer.tab().kind == "factors"
     code, one = viewer.api("/api/factors/one", {"id": ["p1/rev-test"]}, home_dir, None)
     assert code == 200 and one["strategy"]["name"] == "rev-test" and "## Summary" in one["record"]
     assert one["report"]["factors"]["rev_1m"]["ic_mean"] == pytest.approx(0.008)
