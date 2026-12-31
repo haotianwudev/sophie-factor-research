@@ -1,5 +1,13 @@
 # Progress (newest first)
 
+## 2026-12-31 — the prompt no longer counts the research steps
+
+- SOPHIE went from nine research steps to ten (a second opinion is step 8), so the test that a study waits for the earlier steps
+  failed in sophie-code's CI: it looked for "step 2 of 9". It now checks the refusal without the total, so it holds with either core.
+- The prompt says "the research steps", not "nine": the list and its count live in the core (`projects/steps.py`). No engine change.
+- **Verified:** the full suite against the current core.
+- **Next:** nothing open here.
+
 ## 2026-12-28 — 0.15.0: follows the nine research steps; layers are entries
 
 - `factor_strategy` refuses to set up a strategy while its project is at steps 1 to 4 (SOPHIE's `projects/steps.py`); the prompt says which
