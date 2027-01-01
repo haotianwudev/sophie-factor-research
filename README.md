@@ -68,6 +68,22 @@ its numbers and its charts: cleaning counts; the factor table and IC bars; IC by
 quintile bars and turnover; equity with the long and short baskets and SPY, the holdout shaded, the kill criteria.
 "Record" shows `STRATEGY.md`.
 
+## The A shares tab (`ashares.py`)
+
+The viewer's **A shares** tab (`/ashares`), read-only, from files only:
+
+- **Factor library:** the China factor zoo's set version 1 (26 factors in 7 families): each factor's formula, source, the
+  Tushare data it reads and when its value is known (`catalogue.json`, written by sophie-pipeline's `china-factors` job), the
+  zoo's result (lead and t from 2007 and from 2017, pass or fail alone; `CN_ZOO_TABLE`, default the quant wiki beside this
+  checkout) and the build's coverage; then the Tushare data beside it (days on disk) and Tushare's 74 chart indicators as
+  one grouped list (computable from `daily` x `adj_factor`, so not downloaded).
+- **Stock:** any A share by code or name: Shenwan sector, listing, CSI 300 / 500 membership, names (ST), its factor values
+  and ranks at the newest month end, the mix and family ranks by month, the price (qlib's adjusted close), the cost
+  distribution (`cyq_perf`, an estimate, `winner_rate` clamped to 100) and its reports as first published. Factor values
+  come from the Tushare build (`cn_factors/zoo_v1_ts`), else the zoo's own (`cn_zoo/final`).
+
+Data: `SOPHIE_QUANT_DATA` (`cn_tushare`, `cn_factors`, `cn_zoo`, `cn_paper/qlib` or `qlib/cn_qlib`).
+
 ## The research protocol skill
 
 `skills/factor-ls-protocol/SKILL.md` is the fixed order of a factor study (panel status, factor report on in-sample years,

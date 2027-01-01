@@ -1,5 +1,16 @@
 # Progress (newest first)
 
+## 2027-01-01 — 0.16.0: the A shares tab (a factor library and a stock viewer)
+
+- **Why:** the user's ask: a factor viewer and a stock viewer for A shares, in factor research.
+- `ashares.py` (entry point `sophie_code.viewer_tabs`: `ashares`): the factor library (catalogue, zoo results, coverage, the Tushare
+  data beside it, Tushare's indicators as one list) and one stock (who it is, factor values and ranks, the mix and families by month,
+  price, cost distribution, reports as first published). Files only, cached by mtime; the pipeline writes the catalogue.
+- **Verified:** `tests/test_ashares.py` (a made-up data folder: the library's joins, search by name and code, a stock's page, the
+  fallback to the zoo's values, bad input, no NaN in the JSON); the full suite; both views rendered in headless Edge on the real data
+  (600519.SH: 144 months, 0.1 s once read).
+- **Next:** none.
+
 ## 2026-12-31 — the prompt no longer counts the research steps
 
 - SOPHIE went from nine research steps to ten (a second opinion is step 8), so the test that a study waits for the earlier steps
